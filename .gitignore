@@ -75,6 +75,7 @@ service-account.json
 
 # Arquivos de configuração local
 local.*
+!local.sh
 
 # Relatórios locais de cobertura de testes
 /coverage/

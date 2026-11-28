@@ -12,7 +12,7 @@ COVERAGE_DIR="$ROOT_DIR/coverage"
 if [[ ! -d "$COVERAGE_DIR" ]]; then
     printf 'ERRO: diretório de cobertura não encontrado: %s\n' \
         "$COVERAGE_DIR" >&2
-    printf 'Execute primeiro: ./scripts/test.sh coverage\n' >&2
+    printf 'Execute primeiro: bash scripts/test/local.sh coverage\n' >&2
     exit 1
 fi
 
@@ -136,7 +136,7 @@ for module in "${MODULES[@]}"; do
     if [[ ! -f "$profile" ]]; then
         printf '\nERRO: perfil não encontrado para %s: %s\n' \
             "$module" "$profile" >&2
-        printf 'Execute primeiro: ./scripts/test.sh coverage\n' >&2
+        printf 'Execute primeiro: bash scripts/test/local.sh coverage\n' >&2
         exit 1
     fi
 
