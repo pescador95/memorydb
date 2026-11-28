@@ -1,14 +1,13 @@
+
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $ScriptName = "protobuf-setup"
-$ProtocVersion = "36.2"
-$ProtocGenGoVersion = "v1.36.12"
-
-$InstallDirectory = Join-Path $env:LOCALAPPDATA "Programs\protobuf"
-$ProtocExecutable = Join-Path $InstallDirectory "bin\protoc.exe"
-
-$DownloadUrl = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-win64.zip"
-$ExpectedSha256 = "f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3"
+$SetupDirectory = Split-Path -Parent $PSScriptRoot
+$VersionsFile = Join-Path $SetupDirectory "common\versions.env"
 
 function Write-Log {
     param([string]$Message)
@@ -22,195 +21,369 @@ function Stop-Setup {
     throw "[$ScriptName] ERRO: $Message"
 }
 
+function Import-Versions {
+    if (-not (Test-Path -LiteralPath $VersionsFile -PathType Leaf)) {
+        Stop-Setup "Arquivo de versões não encontrado: $VersionsFile"
+    }
+
+    $versions = @{}
+
+    foreach ($line in Get-Content -LiteralPath $VersionsFile) {
+        $trimmed = $line.Trim()
+
+        if (
+            [string]::IsNullOrWhiteSpace($trimmed) -or
+            $trimmed.StartsWith("#")
+        ) {
+            continue
+        }
+
+        if ($trimmed -match '^([A-Z0-9_]+)=(.*)$') {
+            $versions[$Matches[1]] = $Matches[2].Trim()
+        }
+    }
+
+    foreach ($required in @(
+        "PROTOC_VERSION",
+        "PROTOC_WINDOWS_AMD64_SHA256",
+        "PROTOC_GEN_GO_VERSION"
+    )) {
+        if (-not $versions.ContainsKey($required)) {
+            Stop-Setup "Configuração ausente em versions.env: $required"
+        }
+    }
+
+    return $versions
+}
+
 function Add-UserPath {
-    param([string]$Directory)
-
-    $CurrentPath = [Environment]::GetEnvironmentVariable("Path", "User")
-
-    $Entries = @(
-        $CurrentPath -split ';' |
-        Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    param(
+        [Parameter(Mandatory)]
+        [string]$Directory
     )
 
-    if ($Entries -notcontains $Directory) {
-        $NewPath = (@($Entries) + $Directory) -join ';'
-
-        [Environment]::SetEnvironmentVariable(
-            "Path",
-            $NewPath,
-            "User"
-        )
-
-        Write-Log "PATH do usuário atualizado: $Directory"
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        Stop-Setup "Diretório inexistente para configuração do PATH: $Directory"
     }
 
-    if (($env:Path -split ';') -notcontains $Directory) {
-        $env:Path = "$env:Path;$Directory"
-    }
+    $normalizedDirectory = $Directory.TrimEnd('\')
+
+    $currentUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+
+    $entries = @(
+        $currentUserPath -split ';' |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+
+    $entries = @(
+        $entries |
+            Where-Object {
+                $_.TrimEnd('\') -ine $normalizedDirectory
+            }
+    )
+
+    [Environment]::SetEnvironmentVariable(
+        "Path",
+        (@($Directory) + $entries) -join ';',
+        "User"
+    )
+
+    $currentEntries = @(
+        $env:Path -split ';' |
+            Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_) -and
+                $_.TrimEnd('\') -ine $normalizedDirectory
+            }
+    )
+
+    $env:Path = (@($Directory) + $currentEntries) -join ';'
 }
 
 function Get-GoBin {
-    $GoBin = (& go env GOBIN).Trim()
+    $goCommand = Get-Command go -ErrorAction SilentlyContinue
 
-    if (-not $GoBin) {
-        $GoPath = (& go env GOPATH).Trim()
+    if (-not $goCommand) {
+        Stop-Setup "Go não encontrado no PATH."
+    }
 
-        if (-not $GoPath) {
+    $goBinOutput = & go env GOBIN 2>&1
+
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Setup "Falha ao consultar GOBIN do Go: $goBinOutput"
+    }
+
+    $goBin = ($goBinOutput | Out-String).Trim()
+
+    if (-not $goBin) {
+        $goPathOutput = & go env GOPATH 2>&1
+
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Setup "Falha ao consultar GOPATH do Go: $goPathOutput"
+        }
+
+        $goPath = ($goPathOutput | Out-String).Trim()
+
+        if (-not $goPath) {
             Stop-Setup "Não foi possível identificar o GOPATH."
         }
 
-        $GoBin = Join-Path (($GoPath -split ';')[0]) "bin"
+        $firstGoPath = ($goPath -split ';')[0]
+
+        if ([string]::IsNullOrWhiteSpace($firstGoPath)) {
+            Stop-Setup "O GOPATH retornado pelo Go é inválido."
+        }
+
+        $goBin = Join-Path $firstGoPath "bin"
     }
 
-    return $GoBin
+    return $goBin
 }
 
 function Install-Protoc {
-    Write-Log "Baixando protoc $ProtocVersion..."
+    param(
+        [Parameter(Mandatory)]
+        [string]$Version,
 
-    $TemporaryDirectory = Join-Path(
-        $env:TEMP,
-        "memorydb-protobuf-$PID"
+        [Parameter(Mandatory)]
+        [string]$ExpectedSha256
     )
 
-    $ZipFile = Join-Path $TemporaryDirectory "protoc.zip"
-    $ExtractDirectory = Join-Path $TemporaryDirectory "extracted"
+    $installDirectory = Join-Path `
+        -Path $env:LOCALAPPDATA `
+        -ChildPath "Programs\protobuf\$Version"
+
+    $temporaryDirectory = Join-Path `
+        -Path $env:TEMP `
+        -ChildPath "memorydb-protobuf-$PID"
+
+    $zipFile = Join-Path $temporaryDirectory "protoc.zip"
+    $extractDirectory = Join-Path $temporaryDirectory "extracted"
+
+    $downloadUrl = "https://github.com/protocolbuffers/protobuf/releases/download/v$Version/protoc-$Version-win64.zip"
 
     try {
-        New-Item -ItemType Directory -Force -Path $TemporaryDirectory |
+        New-Item -ItemType Directory -Force -Path $temporaryDirectory |
             Out-Null
 
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipFile
+        Write-Log "Baixando protoc $Version..."
 
-        $ActualSha256 = (Get-FileHash -Path $ZipFile -Algorithm SHA256).Hash
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $zipFile
 
-        if ($ActualSha256 -ne $ExpectedSha256) {
-            Stop-Setup "SHA256 inválido para o arquivo baixado."
+        $actualSha256 = (
+            Get-FileHash -Path $zipFile -Algorithm SHA256
+        ).Hash
+
+        if ($actualSha256 -ne $ExpectedSha256) {
+            Stop-Setup "SHA-256 inválido para o pacote baixado."
         }
 
         Write-Log "Integridade do download validada."
 
-        Expand-Archive -Path $ZipFile -DestinationPath $ExtractDirectory -Force
+        Expand-Archive `
+            -Path $zipFile `
+            -DestinationPath $extractDirectory `
+            -Force
 
-        $ExtractedProtoc = Join-Path $ExtractDirectory "bin\protoc.exe"
-        $ExtractedInclude = Join-Path $ExtractDirectory "include"
+        $extractedProtoc = Join-Path $extractDirectory "bin\protoc.exe"
+        $extractedInclude = Join-Path $extractDirectory "include"
 
-        if (-not (Test-Path $ExtractedProtoc)) {
+        if (-not (Test-Path -LiteralPath $extractedProtoc -PathType Leaf)) {
             Stop-Setup "protoc.exe não encontrado no pacote."
         }
 
-        if (-not (Test-Path $ExtractedInclude)) {
+        if (-not (Test-Path -LiteralPath $extractedInclude -PathType Container)) {
             Stop-Setup "Diretório include não encontrado no pacote."
         }
 
-        New-Item -ItemType Directory -Force -Path $InstallDirectory |
+        New-Item -ItemType Directory -Force -Path $installDirectory |
             Out-Null
 
-        $BinDirectory = Join-Path $InstallDirectory "bin"
-        $IncludeDirectory = Join-Path $InstallDirectory "include"
+        $binDirectory = Join-Path $installDirectory "bin"
 
-        New-Item -ItemType Directory -Force -Path $BinDirectory |
+        New-Item -ItemType Directory -Force -Path $binDirectory |
             Out-Null
 
-        Copy-Item "$ExtractDirectory\bin\*" $BinDirectory -Recurse -Force
-        Copy-Item $ExtractedInclude $InstallDirectory -Recurse -Force
+        Copy-Item "$extractDirectory\bin\*" $binDirectory -Recurse -Force
+        Copy-Item $extractedInclude $installDirectory -Recurse -Force
 
-        Add-UserPath $BinDirectory
+        $protocExecutable = Join-Path $binDirectory "protoc.exe"
 
-        Write-Log "protoc instalado em $InstallDirectory"
+        if (-not (Test-Path -LiteralPath $protocExecutable -PathType Leaf)) {
+            Stop-Setup "Falha ao instalar protoc.exe."
+        }
+
+        Add-UserPath -Directory $binDirectory
+
+        Write-Log "protoc instalado em $installDirectory"
+
+        return $protocExecutable
     }
     finally {
-        if (Test-Path $TemporaryDirectory) {
-            Remove-Item $TemporaryDirectory -Recurse -Force
+        if (Test-Path -LiteralPath $temporaryDirectory) {
+            Remove-Item $temporaryDirectory -Recurse -Force
         }
     }
 }
 
-# ---------------------------------------------------------------------------
-# Verificações iniciais
-# ---------------------------------------------------------------------------
+function Get-ProtocExecutable {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Version,
 
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    Stop-Setup "Go não encontrado. Instale o Go antes de executar este script."
+        [Parameter(Mandatory)]
+        [string]$ExpectedSha256
+    )
+
+    $managedBinDirectory = Join-Path `
+        -Path $env:LOCALAPPDATA `
+        -ChildPath "Programs\protobuf\$Version\bin"
+
+    $managedExecutable = Join-Path $managedBinDirectory "protoc.exe"
+
+    if (Test-Path -LiteralPath $managedExecutable -PathType Leaf) {
+        $output = (& $managedExecutable --version 2>&1 | Out-String).Trim()
+
+        if ($LASTEXITCODE -eq 0 -and $output -eq "libprotoc $Version") {
+            # Restaura o PATH mesmo quando o executável já existe.
+            Add-UserPath -Directory $managedBinDirectory
+
+            Write-Log "protoc $Version já está instalado."
+            return $managedExecutable
+        }
+    }
+
+    $existingCommand = Get-Command protoc -ErrorAction SilentlyContinue
+
+    if ($existingCommand) {
+        $existingExecutable = $existingCommand.Source
+
+        if ([string]::IsNullOrWhiteSpace($existingExecutable)) {
+            $existingExecutable = $existingCommand.Path
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($existingExecutable)) {
+            $existingOutput = (
+                & $existingExecutable --version 2>&1 | Out-String
+            ).Trim()
+
+            if (
+                $LASTEXITCODE -eq 0 -and
+                $existingOutput -eq "libprotoc $Version"
+            ) {
+                Write-Log "protoc $Version já está disponível no PATH."
+                return $existingExecutable
+            }
+        }
+    }
+
+    return Install-Protoc `
+        -Version $Version `
+        -ExpectedSha256 $ExpectedSha256
 }
 
-Write-Log "Go encontrado: $((go version).Trim())"
+function Install-ProtocGenGo {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Version
+    )
 
-# ---------------------------------------------------------------------------
-# Localização ou instalação do protoc
-# ---------------------------------------------------------------------------
+    $goBin = Get-GoBin
 
-$ProtocCommand = Get-Command protoc -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $goBin |
+        Out-Null
 
-if (-not $ProtocCommand -and (Test-Path "C:\tools\protobuf\bin\protoc.exe")) {
-    $ProtocExecutable = "C:\tools\protobuf\bin\protoc.exe"
-}
-elseif ($ProtocCommand) {
-    $ProtocExecutable = $ProtocCommand.Source
-}
-else {
-    Install-Protoc
-}
+    $env:GOBIN = $goBin
 
-if (-not (Test-Path $ProtocExecutable)) {
-    Stop-Setup "protoc.exe não encontrado."
-}
+    Write-Log "Instalando protoc-gen-go $Version..."
 
-$ActualProtocVersion = (& $ProtocExecutable --version 2>&1 | Out-String).Trim()
+    & go install "google.golang.org/protobuf/cmd/protoc-gen-go@$Version"
 
-if ($LASTEXITCODE -ne 0) {
-    Stop-Setup "Não foi possível executar protoc."
-}
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Setup "Falha ao instalar protoc-gen-go."
+    }
 
-Write-Log "protoc encontrado: $ActualProtocVersion"
+    $pluginExecutable = Join-Path $goBin "protoc-gen-go.exe"
 
-# ---------------------------------------------------------------------------
-# Instalação do protoc-gen-go
-# ---------------------------------------------------------------------------
+    if (-not (Test-Path -LiteralPath $pluginExecutable -PathType Leaf)) {
+        Stop-Setup "protoc-gen-go.exe não foi encontrado em $goBin."
+    }
 
-$GoBin = Get-GoBin
+    Add-UserPath -Directory $goBin
 
-New-Item -ItemType Directory -Force -Path $GoBin |
-    Out-Null
-
-Write-Log "Instalando protoc-gen-go $ProtocGenGoVersion..."
-
-& go install "google.golang.org/protobuf/cmd/protoc-gen-go@$ProtocGenGoVersion"
-
-if ($LASTEXITCODE -ne 0) {
-    Stop-Setup "Falha ao instalar protoc-gen-go."
+    return @{
+        GoBin            = $goBin
+        PluginExecutable = $pluginExecutable
+    }
 }
 
-$PluginExecutable = Join-Path $GoBin "protoc-gen-go.exe"
+function Main {
+    $versions = Import-Versions
 
-if (-not (Test-Path $PluginExecutable)) {
-    Stop-Setup "protoc-gen-go.exe não foi encontrado em $GoBin."
+    $protocVersion = $versions["PROTOC_VERSION"]
+    $pluginVersion = $versions["PROTOC_GEN_GO_VERSION"]
+    $protocSha256 = $versions["PROTOC_WINDOWS_AMD64_SHA256"]
+
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+        Stop-Setup "Go não encontrado. Instale o Go antes de executar este script."
+    }
+
+    $goVersionOutput = & go version 2>&1
+
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Setup "Não foi possível executar go version: $goVersionOutput"
+    }
+
+    Write-Log "Go encontrado: $goVersionOutput"
+    Write-Log "Versão do protoc: $protocVersion"
+    Write-Log "Versão do protoc-gen-go: $pluginVersion"
+
+    $protocExecutable = Get-ProtocExecutable `
+        -Version $protocVersion `
+        -ExpectedSha256 $protocSha256
+
+    $plugin = Install-ProtocGenGo -Version $pluginVersion
+
+    $protocOutput = (
+        & $protocExecutable --version 2>&1 | Out-String
+    ).Trim()
+
+    if (
+        $LASTEXITCODE -ne 0 -or
+        $protocOutput -ne "libprotoc $protocVersion"
+    ) {
+        Stop-Setup "Versão inesperada do protoc. Esperada: libprotoc $protocVersion. Obtida: $protocOutput"
+    }
+
+    $pluginOutput = (
+        & $plugin.PluginExecutable --version 2>&1 | Out-String
+    ).Trim()
+
+    $expectedPluginOutput = "protoc-gen-go.exe $pluginVersion"
+
+    if (
+        $LASTEXITCODE -ne 0 -or
+        $pluginOutput -ne $expectedPluginOutput
+    ) {
+        Stop-Setup "Versão inesperada do protoc-gen-go. Esperada: $expectedPluginOutput. Obtida: $pluginOutput"
+    }
+
+    Write-Host ""
+    Write-Log "Instalação concluída e validada."
+    Write-Host ""
+    Write-Host "protoc:        $protocOutput"
+    Write-Host "protoc-gen-go: $pluginOutput"
+    Write-Host "Go bin:        $($plugin.GoBin)"
+    Write-Host "protoc:        $protocExecutable"
+    Write-Host ""
+    Write-Log "Abra um novo terminal para carregar as alterações permanentes do PATH."
 }
 
-Add-UserPath $GoBin
-
-# ---------------------------------------------------------------------------
-# Validação
-# ---------------------------------------------------------------------------
-
-$PluginVersion = (& $PluginExecutable --version 2>&1 | Out-String).Trim()
-
-if ($LASTEXITCODE -ne 0) {
-    Stop-Setup "Não foi possível executar protoc-gen-go."
+try {
+    Main
+    exit 0
 }
-
-$ExpectedPluginVersion = "protoc-gen-go.exe $ProtocGenGoVersion"
-
-if ($PluginVersion -ne $ExpectedPluginVersion) {
-    Stop-Setup "Versão inesperada do protoc-gen-go. Esperada: $ExpectedPluginVersion. Obtida: $PluginVersion"
+catch {
+    Write-Host ""
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    exit 1
 }
-
-Write-Host ""
-Write-Log "Instalação concluída."
-Write-Host ""
-Write-Host "protoc:        $ActualProtocVersion"
-Write-Host "protoc-gen-go: $PluginVersion"
-Write-Host "Go bin:        $GoBin"
-Write-Host "protoc:        $ProtocExecutable"
-Write-Host ""
-Write-Log "Abra um novo terminal para carregar as alterações permanentes do PATH."

@@ -3,7 +3,10 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
-    [string]$Distribution
+    [string]$Distribution,
+
+    [Parameter()]
+    [switch]$UpdateWsl
 )
 
 Set-StrictMode -Version Latest
@@ -23,7 +26,7 @@ function Stop-WithError {
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 
     return $principal.IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -32,7 +35,7 @@ function Test-Administrator {
 
 function Invoke-Wsl {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string[]]$Arguments
     )
 
@@ -41,7 +44,7 @@ function Invoke-Wsl {
     try {
         $ErrorActionPreference = "Continue"
 
-        $output = @(& wsl.exe @Arguments)
+        $output = @(& wsl.exe @Arguments 2>&1)
         $exitCode = $LASTEXITCODE
     }
     finally {
@@ -49,7 +52,12 @@ function Invoke-Wsl {
     }
 
     if ($exitCode -ne 0) {
-        Stop-WithError "Command failed: wsl.exe $($Arguments -join ' ') (exit code: $exitCode)"
+        $details = ($output | ForEach-Object { [string]$_ }) -join "`n"
+
+        Stop-WithError (
+            "Command failed: wsl.exe $($Arguments -join ' ') " +
+            "(exit code: $exitCode). $details"
+        )
     }
 
     return @(
@@ -61,7 +69,7 @@ function Invoke-Wsl {
 
 function Get-WslDistributionVersion {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro
     )
 
@@ -86,7 +94,7 @@ function Get-WslDistributionVersion {
 
 function Get-LinuxDistributionId {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro
     )
 
@@ -110,7 +118,7 @@ function Get-LinuxDistributionId {
 
 function Assert-SupportedDistribution {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro
     )
 
@@ -123,7 +131,10 @@ function Assert-SupportedDistribution {
     $linuxId = Get-LinuxDistributionId -Distro $Distro
 
     if ($linuxId -notin @("ubuntu", "debian")) {
-        Stop-WithError "Unsupported Linux distribution: $Distro ($linuxId). Only Ubuntu and Debian are supported."
+        Stop-WithError (
+            "Unsupported Linux distribution: $Distro ($linuxId). " +
+            "Only Ubuntu and Debian are supported."
+        )
     }
 
     Write-Log "Selected distribution: $Distro (WSL 2, $linuxId)."
@@ -131,10 +142,10 @@ function Assert-SupportedDistribution {
 
 function Invoke-WslRootScript {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro,
 
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Script
     )
 
@@ -143,16 +154,31 @@ function Invoke-WslRootScript {
     $encoded = [Convert]::ToBase64String($bytes)
     $command = "printf '%s' '$encoded' | base64 -d | bash"
 
-    Invoke-Wsl -Arguments @(
-        "--distribution", $Distro,
-        "--user", "root",
-        "--exec", "bash", "-lc", $command
-    ) | Out-Null
+    return @(
+        Invoke-Wsl -Arguments @(
+            "--distribution", $Distro,
+            "--user", "root",
+            "--exec", "bash", "-lc", $command
+        )
+    )
+}
+
+function Update-WslIfRequested {
+    if (-not $UpdateWsl) {
+        Write-Log "Skipping WSL update. Use -UpdateWsl to request it explicitly."
+        return
+    }
+
+    Write-Log "Updating WSL because -UpdateWsl was specified."
+
+    Invoke-Wsl -Arguments @("--update") | Out-Null
+
+    Write-Log "WSL update completed."
 }
 
 function Enable-WslSystemd {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro
     )
 
@@ -162,6 +188,44 @@ set -eu
 config="/etc/wsl.conf"
 temporary="$(mktemp)"
 
+cleanup() {
+    rm -f "$temporary"
+}
+
+trap cleanup EXIT
+
+if [ -f "$config" ] && awk '
+    BEGIN {
+        in_boot = 0
+        found_systemd = 0
+        invalid_systemd = 0
+    }
+
+    /^[[:space:]]*\[/ {
+        in_boot = ($0 ~ /^[[:space:]]*\[boot\][[:space:]]*$/)
+        next
+    }
+
+    in_boot && /^[[:space:]]*systemd[[:space:]]*=/ {
+        value = $0
+        sub(/^[^=]*=/, "", value)
+        gsub(/[[:space:]]/, "", value)
+
+        found_systemd = 1
+
+        if (tolower(value) != "true") {
+            invalid_systemd = 1
+        }
+    }
+
+    END {
+        exit !(found_systemd && !invalid_systemd)
+    }
+' "$config"; then
+    printf 'UNCHANGED\n'
+    exit 0
+fi
+
 if [ -f "$config" ]; then
     awk '
         BEGIN {
@@ -170,14 +234,14 @@ if [ -f "$config" ]; then
             found_systemd = 0
         }
 
-        /^\[boot\][[:space:]]*$/ {
+        /^[[:space:]]*\[boot\][[:space:]]*$/ {
             in_boot = 1
             found_boot = 1
             print
             next
         }
 
-        /^\[/ {
+        /^[[:space:]]*\[/ {
             if (in_boot && !found_systemd) {
                 print "systemd=true"
                 found_systemd = 1
@@ -187,9 +251,15 @@ if [ -f "$config" ]; then
         }
 
         {
-            if (in_boot && $0 ~ /^[[:space:]]*systemd[[:space:]]*=/) {
-                print "systemd=true"
-                found_systemd = 1
+            if (
+                in_boot &&
+                $0 ~ /^[[:space:]]*systemd[[:space:]]*=/
+            ) {
+                if (!found_systemd) {
+                    print "systemd=true"
+                    found_systemd = 1
+                }
+
                 next
             }
 
@@ -211,29 +281,105 @@ else
 fi
 
 install -m 0644 "$temporary" "$config"
-rm -f "$temporary"
+
+printf 'CHANGED\n'
 '@
 
-    Write-Log "Configuring systemd in $Distro."
-    Invoke-WslRootScript -Distro $Distro -Script $script
+    Write-Log "Checking systemd configuration in $Distro."
+
+    $result = @(
+        Invoke-WslRootScript -Distro $Distro -Script $script
+    )
+
+    $status = ($result -join "").Trim()
+
+    switch ($status) {
+        "UNCHANGED" {
+            Write-Log "systemd is already enabled. No configuration change required."
+            return $false
+        }
+
+        "CHANGED" {
+            Write-Log "systemd configuration was updated."
+            return $true
+        }
+
+        default {
+            Stop-WithError "Unexpected systemd configuration result: $status"
+        }
+    }
 }
 
 function Stop-WslDistribution {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro
     )
 
-    Write-Log "Restarting $Distro to apply systemd configuration."
+    Write-Log "Restarting $Distro to apply the systemd configuration change."
 
     Invoke-Wsl -Arguments @(
         "--terminate", $Distro
     ) | Out-Null
 }
 
+function Test-DockerPackages {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Distro
+    )
+
+    $script = @'
+set -eu
+
+packages="
+docker-ce
+docker-ce-cli
+containerd.io
+docker-buildx-plugin
+docker-compose-plugin
+"
+
+missing=0
+
+for package in $packages; do
+    status="$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)"
+
+    if [ "$status" != "installed" ]; then
+        printf 'Missing Docker package: %s\n' "$package"
+        missing=1
+    fi
+done
+
+if [ "$missing" -eq 0 ]; then
+    printf 'INSTALLED\n'
+else
+    printf 'MISSING\n'
+fi
+'@
+
+    $result = @(
+        Invoke-WslRootScript -Distro $Distro -Script $script
+    )
+
+    $output = ($result -join "`n").Trim()
+
+    if ($output -match '(?m)^MISSING$') {
+        Write-Log "Docker packages are incomplete."
+        return $false
+    }
+
+    if ($output -match '(?m)^INSTALLED$') {
+        Write-Log "All Docker Engine packages are already installed."
+        return $true
+    }
+
+    Stop-WithError "Unable to determine Docker package installation status: $output"
+}
+
 function Install-DockerInDistribution {
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory)]
         [string]$Distro
     )
 
@@ -254,13 +400,60 @@ function Install-DockerInDistribution {
     $quotedScript = "'" + $linuxScript.Replace("'", "'\''") + "'"
     $command = "bash $quotedScript"
 
-    Write-Log "Running Docker installer in $Distro."
+    Write-Log "Installing Docker Engine in $Distro."
 
     Invoke-Wsl -Arguments @(
         "--distribution", $Distro,
         "--user", "root",
         "--exec", "bash", "-lc", $command
     ) | Out-Null
+}
+
+function Start-AndVerifyDocker {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Distro
+    )
+
+    $script = @'
+set -eu
+
+if [ "$(ps -p 1 -o comm= | tr -d '[:space:]')" != "systemd" ]; then
+    printf '%s\n' "systemd is not active as PID 1." >&2
+    exit 1
+fi
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    printf '%s\n' "systemctl was not found." >&2
+    exit 1
+fi
+
+systemctl enable --now docker
+
+if ! systemctl is-active --quiet docker; then
+    systemctl status docker --no-pager || true
+    printf '%s\n' "Docker service is not active." >&2
+    exit 1
+fi
+
+docker --version
+containerd --version
+docker buildx version
+docker compose version
+docker info --format 'Docker Engine active: {{.ServerVersion}}'
+'@
+
+    Write-Log "Ensuring Docker service is enabled and active."
+
+    $result = @(
+        Invoke-WslRootScript -Distro $Distro -Script $script
+    )
+
+    foreach ($line in $result) {
+        Write-Log ([string]$line)
+    }
+
+    Write-Log "Docker Engine validated."
 }
 
 function Main {
@@ -272,17 +465,32 @@ function Main {
         Stop-WithError "WSL is not installed or wsl.exe is unavailable."
     }
 
-    Write-Log "Updating WSL."
-    Invoke-Wsl -Arguments @("--update") | Out-Null
-
     Assert-SupportedDistribution -Distro $Distribution
 
-    Enable-WslSystemd -Distro $Distribution
-    Stop-WslDistribution -Distro $Distribution
-    Install-DockerInDistribution -Distro $Distribution
+    Update-WslIfRequested
+
+    $systemdChanged = Enable-WslSystemd -Distro $Distribution
+
+    if ($systemdChanged) {
+        Stop-WslDistribution -Distro $Distribution
+    }
+    else {
+        Write-Log "No WSL distribution restart required."
+    }
+
+    $dockerInstalled = Test-DockerPackages -Distro $Distribution
+
+    if (-not $dockerInstalled) {
+        Install-DockerInDistribution -Distro $Distribution
+    }
+    else {
+        Write-Log "Reusing the existing Docker Engine installation."
+    }
+
+    Start-AndVerifyDocker -Distro $Distribution
 
     Write-Host ""
-    Write-Log "Docker Engine installed in $Distribution."
+    Write-Log "Docker Engine is ready in $Distribution."
     Write-Log "Process completed successfully."
 }
 

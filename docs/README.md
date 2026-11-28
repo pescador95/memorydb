@@ -26,6 +26,9 @@ A implementação atual contempla:
 - Limite configurável de conexões TCP simultâneas.
 - Timeouts configuráveis de leitura e escrita no transporte TCP.
 - Encerramento gracioso do servidor, com fechamento forçado de conexões quando o prazo de shutdown expira.
+- Servidor HTTP de health separado do listener TCP, com `GET /livez` e `GET /readyz`.
+- Manifests Kubernetes com Deployment, Service e ConfigMap, incluindo startup, liveness e readiness probes.
+- Execução local em Kind com imagem container mínima, usuário não root e filesystem raiz somente leitura.
 - Workspace Go composto por módulos independentes.
 - Idempotência server-side para operações SET e DELETE.
 - Identificação de operações por `OperationID` de 16 bytes.
@@ -91,10 +94,14 @@ A detecção Linux considera o host e os limites aplicáveis de cgroups v1/v2. N
 | [Requisitos e critérios de aceite](./requisitos/REQUISITOS.md) | Requisitos funcionais e não funcionais, cenários, casos de borda, lacunas e rastreabilidade | Desenvolvimento e QA |
 | [Manual do usuário](./usuario/MANUAL.md) | Pré-requisitos, inicialização, demonstração, comandos, driver Go, erros e limitações | Desenvolvedores consumidores, QA e suporte |
 | [Guia do driver Go](../drivers/go/README.md) | Instalação e integração do driver Go em aplicações independentes | Desenvolvedores consumidores |
-| [Guia de testes](./tecnica/TESTES.md) | Execução dos testes, verificações técnicas e análise de cobertura | Desenvolvimento e QA |
+| [Guia de testes](./tecnica/TESTES.md) | Pipelines locais Go e integração Kubernetes/Kind, health checks, shutdown, resiliência e cobertura | Desenvolvimento e QA |
 | [Dimensionamento de recursos](./tecnica/RECURSOS.md) | Perfis, detecção de recursos, orçamentos, variáveis de ambiente e limitações | Desenvolvimento e operação |
 
-## 3. Por onde começar
+## 3. Ferramentas de desenvolvimento e integração
+
+Os scripts de setup, geração Protobuf, build e testes estão documentados em [`scripts/README.md`](../scripts/README.md). O guia descreve os pontos de entrada `scripts/test/local.sh` e `scripts/test/kubernetes.sh`, incluindo os testes de integração executados no Kind.
+
+## 4. Por onde começar
 
 ### Quero executar o MemoryDB
 
@@ -130,7 +137,7 @@ Consulte o [Roadmap de implementação](../memorydb-roadmap.md).
 
 O roadmap apresenta objetivos, princípios, etapas e evoluções planejadas. Itens descritos como planejados não devem ser interpretados como funcionalidades disponíveis.
 
-## 4. Estrutura modular do projeto
+## 5. Estrutura modular do projeto
 
 O MemoryDB utiliza um workspace Go definido em `go.work`, composto por sete módulos independentes.
 
@@ -156,7 +163,7 @@ Portanto, Engine e Storage executam no mesmo processo, compartilham o espaço de
 
 O workspace facilita o desenvolvimento conjunto, mas aplicações independentes devem utilizar versões publicadas ou referências locais configuradas para os módulos dos quais dependem.
 
-## 5. Fluxo geral de comunicação
+## 6. Fluxo geral de comunicação
 
 O fluxo de uma operação segue esta sequência:
 
@@ -200,7 +207,7 @@ Essa separação modular não introduz uma fronteira de processo: a interação 
 
 A resposta percorre o caminho inverso até o cliente.
 
-## 6. Idempotência
+## 7. Idempotência
 
 O MemoryDB implementa idempotência server-side para SET e DELETE.
 
@@ -225,9 +232,9 @@ A idempotência não oferece garantia de execução exatamente uma vez. Os regis
 
 Para detalhes sobre o contrato, os estados, os erros e o comportamento em situações de falha, consulte a [Arquitetura técnica](./tecnica/ARQUITETURA.md) e o [Manual do usuário](./usuario/MANUAL.md).
 
-## 7. Validação técnica
+## 8. Validação técnica
 
-Em 27/11/2026, o pipeline `./scripts/test.sh` foi executado no WSL Ubuntu e concluiu com sucesso todas as etapas: `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered`.
+Em 27/11/2026, o pipeline então existente `./scripts/test.sh` foi executado no WSL Ubuntu e concluiu com sucesso todas as etapas: `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered`. Posteriormente, o ponto de entrada foi reorganizado para `bash scripts/test/local.sh all`; a referência acima registra o comando histórico efetivamente utilizado naquela data.
 
 Cobertura registrada nessa execução:
 
@@ -284,7 +291,7 @@ Também foi registrada validação manual ponta a ponta envolvendo conexão TCP,
 
 **Atenção:** os resultados acima representam execuções registradas nas respectivas datas. A validação completa de 15/11 não substitui uma nova execução integral de todos os módulos após alterações posteriores. Consulte os testes e o histórico de validação antes de afirmar que uma revisão específica está integralmente validada.
 
-## 8. Documentação e manutenção
+## 9. Documentação e manutenção
 
 A documentação deve acompanhar o comportamento efetivamente implementado.
 
@@ -306,7 +313,7 @@ Distinga sempre:
 
 Não apresente uma funcionalidade planejada como disponível nem uma execução antiga como evidência de validação do estado atual do código.
 
-## 9. Referências do projeto
+## 10. Referências do projeto
 
 - [Repositório MemoryDB](https://github.com/pescador95/memorydb)
 - [Documentação oficial do Go](https://go.dev/doc/)

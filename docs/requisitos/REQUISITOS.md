@@ -1239,7 +1239,7 @@ O Storage continua sendo executado dentro do processo do servidor. A extração 
 
 ### 8.4. Dimensionamento de recursos e pipeline integral — 27/11/2026
 
-Em 27/11/2026, o pipeline completo `./scripts/test.sh` foi executado no WSL Ubuntu após as alterações no pacote `server/resources`.
+Em 27/11/2026, o pipeline completo então existente `./scripts/test.sh` foi executado no WSL Ubuntu após as alterações no pacote `server/resources`. O ponto de entrada foi posteriormente reorganizado para `bash scripts/test/local.sh`; esta seção preserva o comando histórico efetivamente executado.
 
 Todas as etapas concluíram com sucesso:
 

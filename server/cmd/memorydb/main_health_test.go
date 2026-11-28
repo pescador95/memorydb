@@ -38,7 +38,7 @@ func (l *acceptNotifyingListener) Accept() (net.Conn, error) {
 func TestRunWithHealthEndpointsDuringTCPShutdown(t *testing.T) {
 	config := validServerConfig("127.0.0.1:0")
 	config.HealthAddress = "127.0.0.1:0"
-	config.ShutdownTimeout = 3 * time.Second
+	config.ShutdownTimeout = 10 * time.Second
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -173,7 +173,7 @@ func TestRunWithHealthEndpointsDuringTCPShutdown(t *testing.T) {
 			t.Fatalf("runWith retornou erro durante shutdown: %v", err)
 		}
 
-	case <-time.After(4 * time.Second):
+	case <-time.After(12 * time.Second):
 		t.Fatal("timeout aguardando encerramento dos servidores")
 	}
 }

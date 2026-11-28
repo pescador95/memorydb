@@ -164,9 +164,10 @@ memorydb/
 │   ├── proto/memorydb/v1/memorydb.proto
 │   └── docs/
 ├── scripts/
-│   ├── generation/
-│   │   ├── go.sh
-│   │   └── java.sh
+|   ├── codegen/
+|   │   └── protobuf/
+|   │       ├── go.sh
+|   │       └── java.sh
 │   ├── test/
 │   │   ├── common.sh
 │   │   ├── format.sh
@@ -1009,3 +1010,7 @@ O projeto pode avançar para as próximas evoluções sem depender de novas func
 | 14 | Protocolos alternativos | Planejada |
 | 15 | Persistência | Futura |
 | 16 | Distribuição e escalabilidade | Futura |
+
+**Organização atual dos scripts — 28/11/2026**
+
+Os pontos de entrada das pipelines foram reorganizados: testes locais em `bash scripts/test/local.sh` e testes de integração Kubernetes em `bash scripts/test/kubernetes.sh`. A estrutura, as etapas, as variáveis de configuração e os limites dos testes estão documentados em [`scripts/README.md`](scripts/README.md) e [`docs/tecnica/TESTES.md`](docs/tecnica/TESTES.md). A pipeline Kubernetes inclui verificações de preflight, cluster, imagem, deploy, smoke, readiness, liveness, shutdown e resiliência; as etapas de shutdown e resiliência são disruptivas e devem ser executadas em cluster de teste.

@@ -33,6 +33,8 @@ load_versions() {
     source "$VERSIONS_FILE"
 
     : "${GO_VERSION:?GO_VERSION is not defined}"
+    : "${PROTOC_VERSION:?PROTOC_VERSION is not defined}"
+    : "${PROTOC_GEN_GO_VERSION:?PROTOC_GEN_GO_VERSION is not defined}"
     : "${KIND_VERSION:?KIND_VERSION is not defined}"
     : "${KIND_NODE_IMAGE:?KIND_NODE_IMAGE is not defined}"
     : "${KUBECTL_VERSION:?KUBECTL_VERSION is not defined}"
@@ -129,6 +131,47 @@ validate_go() {
     log "Go validated: $output"
 }
 
+validate_protobuf() {
+    local protoc_executable
+    local plugin_executable
+    local go_bin
+    local go_path
+    local protoc_output
+    local plugin_output
+
+    protoc_executable="${HOME}/.local/opt/protobuf/${PROTOC_VERSION}/bin/protoc"
+
+    go_bin="$(/usr/local/go/bin/go env GOBIN)"
+
+    if [[ -z "$go_bin" ]]; then
+        go_path="$(/usr/local/go/bin/go env GOPATH)"
+        go_bin="${go_path%%:*}/bin"
+    fi
+
+    plugin_executable="${go_bin}/protoc-gen-go"
+
+    [[ -x "$protoc_executable" ]] ||
+        fail "protoc executable not found: $protoc_executable"
+
+    [[ -x "$plugin_executable" ]] ||
+        fail "protoc-gen-go executable not found: $plugin_executable"
+
+    protoc_output="$("$protoc_executable" --version 2>&1)" ||
+        fail "Unable to execute protoc."
+
+    plugin_output="$("$plugin_executable" --version 2>&1)" ||
+        fail "Unable to execute protoc-gen-go."
+
+    [[ "$protoc_output" == "libprotoc ${PROTOC_VERSION}" ]] ||
+        fail "protoc version mismatch. Expected: ${PROTOC_VERSION}. Obtained: $protoc_output"
+
+    [[ "$plugin_output" == "protoc-gen-go ${PROTOC_GEN_GO_VERSION}" ]] ||
+        fail "protoc-gen-go version mismatch. Expected: ${PROTOC_GEN_GO_VERSION}. Obtained: $plugin_output"
+
+    log "protoc validated: $protoc_output"
+    log "protoc-gen-go validated: $plugin_output"
+}
+
 validate_docker() {
     require_command docker
 
@@ -211,6 +254,14 @@ setup_cluster() {
 
     kubectl --context kind-memorydb get nodes -o wide
 
+    log "Waiting for CoreDNS deployment."
+
+    kubectl \
+        --context kind-memorydb \
+        --namespace kube-system \
+        rollout status deployment/coredns \
+        --timeout=180s
+
     log "Checking pods."
 
     kubectl --context kind-memorydb get pods -A
@@ -229,6 +280,8 @@ main() {
     printf '\n'
     log "MemoryDB development environment setup"
     log "Go: ${GO_VERSION}"
+    log "Protoc: ${PROTOC_VERSION}"
+    log "protoc-gen-go: ${PROTOC_GEN_GO_VERSION}"
     log "Kind: ${KIND_VERSION}"
     log "kubectl: ${KUBECTL_VERSION}"
     log "Node image: ${KIND_NODE_IMAGE}"
@@ -236,11 +289,18 @@ main() {
     run_step "Go installation" \
         bash "$SCRIPT_DIR/install-go.sh"
 
-    run_step "Docker Engine installation" \
-        sudo bash "$SCRIPT_DIR/install-docker.sh"
-
     run_step "Go validation" \
         validate_go
+
+    run_step "Protocol Buffers installation" \
+        env "PATH=/usr/local/go/bin:$PATH" \
+        bash "$SCRIPT_DIR/install-protobuf.sh"
+
+    run_step "Protocol Buffers validation" \
+        validate_protobuf
+
+    run_step "Docker Engine installation" \
+        sudo bash "$SCRIPT_DIR/install-docker.sh"
 
     run_step "Docker validation" \
         validate_docker

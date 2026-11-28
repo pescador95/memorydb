@@ -1205,7 +1205,7 @@ O MemoryDB disponibiliza scripts para executar os testes automatizados e as veri
 Na raiz do repositório, execute:
 
 ```bash
-./scripts/test.sh
+bash scripts/test/local.sh
 ```
 
 Esse comando executa o pipeline completo, composto pelas seguintes etapas:
@@ -1225,19 +1225,19 @@ O pipeline percorre os **sete módulos Go** do workspace e interrompe a execuç�
 Também é possível executar cada etapa individualmente:
 
 ```bash
-./scripts/test.sh format
-./scripts/test.sh vet
-./scripts/test.sh unit
-./scripts/test.sh race
-./scripts/test.sh build
-./scripts/test.sh coverage
-./scripts/test.sh uncovered
+bash scripts/test/local.sh format
+bash scripts/test/local.sh vet
+bash scripts/test/local.sh unit
+bash scripts/test/local.sh race
+bash scripts/test/local.sh build
+bash scripts/test/local.sh coverage
+bash scripts/test/local.sh uncovered
 ```
 
 Para consultar os comandos disponíveis:
 
 ```bash
-./scripts/test.sh help
+bash scripts/test/local.sh help
 ```
 
 ### 14.2. Relatórios de cobertura
@@ -1256,9 +1256,111 @@ Os relatórios são artefatos locais de execução e não devem ser versionados 
 
 ### 14.3. Documentação dos testes
 
-O detalhamento dos comandos, módulos verificados, critérios de validação e interpretação dos resultados está disponível no [Guia de testes](../tecnica/TESTES.md).
+O detalhamento dos comandos, módulos verificados, critérios de validação e interpretação dos resultados está disponível no [Guia de testes](../tecnica/TESTES.md). A pipeline de integração Kubernetes também está documentada nesse guia e pode ser executada com `bash scripts/test/kubernetes.sh`.
 
-## 15. Referências técnicas
+## 15. Executar MemoryDB no Kubernetes local
+
+O repositório inclui manifests Kustomize em `deploy/kubernetes/` e scripts de integração em `scripts/test/kubernetes/`. O ambiente de referência é um cluster Kind chamado `memorydb`, com contexto `kind-memorydb`.
+
+### 14.1. Preparar o ambiente
+
+Prepare Docker Engine, Kind e kubectl conforme o [guia de scripts](../../scripts/README.md). Confira o cluster:
+
+```bash
+kubectl --context kind-memorydb cluster-info
+kubectl --context kind-memorydb get nodes -o wide
+```
+
+### 14.2. Construir e carregar a imagem
+
+Na raiz do repositório:
+
+```bash
+bash scripts/test/kubernetes.sh image
+```
+
+O script constrói `memorydb:local` usando o Dockerfile da raiz e carrega a imagem no cluster Kind. O build utiliza Go `1.27.4` como argumento padrão, alinhado a `scripts/setup/common/versions.env`.
+
+### 14.3. Implantar
+
+```bash
+bash scripts/test/kubernetes.sh deploy
+```
+
+O script aplica `deploy/kubernetes/` com Kustomize e aguarda o rollout do Deployment `memorydb`.
+
+Os manifests atuais definem:
+
+- Deployment com uma réplica e estratégia `Recreate`;
+- Service `ClusterIP` com portas TCP `6380` e health HTTP `8081`;
+- `startupProbe` e `livenessProbe` em `GET /livez`;
+- `readinessProbe` em `GET /readyz`;
+- usuário não root UID/GID `65532`;
+- filesystem raiz somente leitura, remoção de capabilities e `seccompProfile: RuntimeDefault`;
+- `automountServiceAccountToken: false`;
+- requests e limits de CPU/memória definidos no manifesto;
+- `terminationGracePeriodSeconds: 20`.
+
+A configuração da aplicação é fornecida pelo ConfigMap `memorydb-config`. Os valores atuais incluem `MEMORYDB_ADDR=:6380`, `MEMORYDB_HEALTH_ADDR=:8081`, perfil de recursos `mid`, timeout de leitura `30s`, timeout de escrita `10s` e timeout de shutdown `10s`.
+
+### 14.4. Validar a aplicação
+
+Execute o smoke test:
+
+```bash
+bash scripts/test/kubernetes.sh smoke
+```
+
+Ele encaminha as portas do Service para o host, verifica `/livez` e `/readyz` e executa o cliente de demonstração Go. O cliente executa PING, SET, GET e DELETE pela porta TCP do Service.
+
+Outras verificações:
+
+```bash
+bash scripts/test/kubernetes.sh readiness
+bash scripts/test/kubernetes.sh liveness
+```
+
+`readiness` verifica a resposta de `/readyz` e a existência de endpoints prontos no EndpointSlice. `liveness` verifica a configuração da probe e a resposta saudável de `/livez`; não força uma falha artificial para provocar reinicialização do container.
+
+### 14.5. Testar shutdown e autorrecuperação
+
+Em um cluster de teste, execute:
+
+```bash
+bash scripts/test/kubernetes.sh shutdown
+bash scripts/test/kubernetes.sh resilience
+```
+
+O teste de shutdown mantém uma conexão TCP com um frame incompleto, solicita a exclusão do Pod e observa a retirada da readiness e do endpoint do Service. Em seguida, libera a conexão e aguarda o Deployment recuperar.
+
+O teste de resiliência exclui um Pod pronto e verifica se o Deployment cria outro Pod pronto e recupera `/readyz`.
+
+Esses testes são disruptivos: provocam a substituição de Pods. Não os execute em um ambiente compartilhado ou de produção.
+
+### 14.6. Pipeline completa
+
+Para executar todas as verificações Kubernetes:
+
+```bash
+bash scripts/test/kubernetes.sh all
+```
+
+A pipeline completa constrói/carrega imagem, aplica manifests e executa os testes de ciclo de vida que excluem Pods. Use somente um cluster de teste.
+
+### 14.7. Consultar recursos
+
+```bash
+kubectl --context kind-memorydb get deployment memorydb
+kubectl --context kind-memorydb get pods -l app.kubernetes.io/name=memorydb -o wide
+kubectl --context kind-memorydb get service memorydb
+kubectl --context kind-memorydb get endpointslice \
+    -l kubernetes.io/service-name=memorydb
+kubectl --context kind-memorydb logs deployment/memorydb
+```
+
+A aplicação não possui persistência em disco. Os dados e registros de idempotência são perdidos quando o processo é reiniciado ou o Pod é substituído.
+
+## 16. Referências técnicas
 
 | Assunto | Arquivo |
 |---|---|
@@ -1292,9 +1394,9 @@ O detalhamento dos comandos, módulos verificados, critérios de validação e i
 | Guia específico do driver Go | `drivers/go/README.md` |
 | Roadmap | `memorydb-roadmap.md` |
 | Guia de testes | `docs/tecnica/TESTES.md` |
-| Scripts de validação | `scripts/test.sh` e `scripts/test/` |
+| Scripts de validação | `scripts/test/local.sh`, `scripts/test/kubernetes.sh` e `scripts/test/` |
 
-## 16. Referências externas
+## 17. Referências externas
 
 - Repositório: https://github.com/pescador95/memorydb
 - Documentação oficial do Go: https://go.dev/doc/
@@ -1310,3 +1412,4 @@ O detalhamento dos comandos, módulos verificados, critérios de validação e i
 **MemoryDB**
 
 Servidor chave-valor em memória com comunicação TCP e protocolo Protocol Buffers.
+

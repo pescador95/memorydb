@@ -105,6 +105,32 @@ function Invoke-Wsl {
     }
 }
 
+function Invoke-WslOutput {
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$Arguments
+    )
+
+    $previousErrorActionPreference = $ErrorActionPreference
+
+    try {
+        $ErrorActionPreference = "Continue"
+        $output = @(& wsl.exe @Arguments 2>&1)
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+
+    $result = ($output | ForEach-Object { [string]$_ }) -join "`n"
+
+    if ($exitCode -ne 0) {
+        Stop-WithError "WSL command failed with exit code $exitCode. Output: $result"
+    }
+
+    return $result.Trim()
+}
+
 function Get-WslDistributions {
     $output = @(
         & wsl.exe --list --verbose
@@ -345,7 +371,9 @@ function Invoke-LinuxSetupScript {
     $linuxScript = "$linuxDirectory/../linux/$ScriptName"
 
     $quotedScript = "'" + $linuxScript.Replace("'", "'\''") + "'"
-    $command = "bash $quotedScript"
+
+    # Do not depend on the login shell loading Go's profile configuration.
+    $command = "export PATH='/usr/local/go/bin':`$PATH; bash $quotedScript"
 
     Invoke-Wsl -Arguments @(
         "--distribution", $Distribution,
@@ -381,7 +409,9 @@ function Import-Versions {
         "GO_VERSION",
         "KIND_VERSION",
         "KIND_NODE_IMAGE",
-        "KUBECTL_VERSION"
+        "KUBECTL_VERSION",
+        "PROTOC_VERSION",
+        "PROTOC_GEN_GO_VERSION"
     )) {
         if (-not $versions.ContainsKey($required)) {
             Stop-WithError "Missing version setting: $required"
@@ -391,12 +421,40 @@ function Import-Versions {
     return $versions
 }
 
+function Get-WindowsGoBin {
+    $goBinOutput = & go env GOBIN 2>&1
+
+    if ($LASTEXITCODE -ne 0) {
+        Stop-WithError "Unable to query Windows Go GOBIN: $goBinOutput"
+    }
+
+    $goBin = ($goBinOutput | Out-String).Trim()
+
+    if (-not $goBin) {
+        $goPathOutput = & go env GOPATH 2>&1
+
+        if ($LASTEXITCODE -ne 0) {
+            Stop-WithError "Unable to query Windows Go GOPATH: $goPathOutput"
+        }
+
+        $goPath = ($goPathOutput | Out-String).Trim()
+
+        if (-not $goPath) {
+            Stop-WithError "Windows Go returned an empty GOPATH."
+        }
+
+        $goBin = Join-Path (($goPath -split ';')[0]) "bin"
+    }
+
+    return $goBin
+}
+
 function Test-WindowsGo {
     param([string]$ExpectedVersion)
 
     $goExecutable = Join-Path $env:ProgramFiles "Go\bin\go.exe"
 
-    if (-not (Test-Path -LiteralPath $goExecutable)) {
+    if (-not (Test-Path -LiteralPath $goExecutable -PathType Leaf)) {
         Stop-WithError "Windows Go executable not found."
     }
 
@@ -415,18 +473,145 @@ function Test-WindowsGo {
 function Test-LinuxGo {
     param([string]$ExpectedVersion)
 
-    $output = @(
-        & wsl.exe --distribution $Distribution --exec /usr/local/go/bin/go version
-    ) -join " "
+    $output = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", "/usr/local/go/bin/go", "version"
+    )
 
-    if (
-        $LASTEXITCODE -ne 0 -or
-        $output -notmatch "go$([regex]::Escape($ExpectedVersion))\b"
-    ) {
+    if ($output -notmatch "go$([regex]::Escape($ExpectedVersion))\b") {
         Stop-WithError "Linux Go version validation failed. Expected: $ExpectedVersion. Obtained: $output"
     }
 
     Write-Log "Linux Go validated: $output"
+}
+
+function Test-WindowsProtobuf {
+    param(
+        [string]$ExpectedProtocVersion,
+        [string]$ExpectedPluginVersion
+    )
+
+    $protocCommand = Get-Command protoc -ErrorAction SilentlyContinue
+
+    if (-not $protocCommand) {
+        Stop-WithError "Windows protoc was not found in PATH."
+    }
+
+    $protocExecutable = $protocCommand.Source
+
+    if ([string]::IsNullOrWhiteSpace($protocExecutable)) {
+        $protocExecutable = $protocCommand.Path
+    }
+
+    if ([string]::IsNullOrWhiteSpace($protocExecutable)) {
+        Stop-WithError "Unable to resolve the Windows protoc executable path."
+    }
+
+    $protocOutput = (
+        & $protocExecutable --version 2>&1 | Out-String
+    ).Trim()
+
+    if (
+        $LASTEXITCODE -ne 0 -or
+        $protocOutput -ne "libprotoc $ExpectedProtocVersion"
+    ) {
+        Stop-WithError "Windows protoc validation failed. Expected: libprotoc $ExpectedProtocVersion. Obtained: $protocOutput"
+    }
+
+    $goBin = Get-WindowsGoBin
+    $pluginExecutable = Join-Path $goBin "protoc-gen-go.exe"
+
+    if (-not (Test-Path -LiteralPath $pluginExecutable -PathType Leaf)) {
+        Stop-WithError "Windows protoc-gen-go executable not found: $pluginExecutable"
+    }
+
+    $pluginOutput = (
+        & $pluginExecutable --version 2>&1 | Out-String
+    ).Trim()
+
+    $expectedPluginOutput = "protoc-gen-go.exe $ExpectedPluginVersion"
+
+    if (
+        $LASTEXITCODE -ne 0 -or
+        $pluginOutput -ne $expectedPluginOutput
+    ) {
+        Stop-WithError "Windows protoc-gen-go validation failed. Expected: $expectedPluginOutput. Obtained: $pluginOutput"
+    }
+
+    Write-Log "Windows protoc validated: $protocOutput"
+    Write-Log "Windows protoc-gen-go validated: $pluginOutput"
+}
+
+function Test-LinuxProtobuf {
+    param(
+        [string]$ExpectedProtocVersion,
+        [string]$ExpectedPluginVersion
+    )
+
+    $homeDirectory = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", "printenv", "HOME"
+    )
+
+    if ([string]::IsNullOrWhiteSpace($homeDirectory)) {
+        Stop-WithError "Unable to resolve the Linux home directory."
+    }
+
+    $protocExecutable = (
+        "$homeDirectory/.local/opt/protobuf/" +
+        "$ExpectedProtocVersion/bin/protoc"
+    )
+
+    $goBin = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", "/usr/local/go/bin/go", "env", "GOBIN"
+    )
+
+    if ([string]::IsNullOrWhiteSpace($goBin)) {
+        $goPath = Invoke-WslOutput -Arguments @(
+            "--distribution", $Distribution,
+            "--exec", "/usr/local/go/bin/go", "env", "GOPATH"
+        )
+
+        if ([string]::IsNullOrWhiteSpace($goPath)) {
+            Stop-WithError "Unable to resolve Linux Go GOPATH."
+        }
+
+        $goBin = "$(($goPath -split ':')[0])/bin"
+    }
+
+    $pluginExecutable = "$goBin/protoc-gen-go"
+
+    $protocOutput = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", $protocExecutable, "--version"
+    )
+
+    $expectedProtocOutput = "libprotoc $ExpectedProtocVersion"
+
+    if ($protocOutput -ne $expectedProtocOutput) {
+        Stop-WithError (
+            "Linux protoc validation failed. " +
+            "Expected: $expectedProtocOutput. Obtained: $protocOutput"
+        )
+    }
+
+    $pluginOutput = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", $pluginExecutable, "--version"
+    )
+
+    $expectedPluginOutput = "protoc-gen-go $ExpectedPluginVersion"
+
+    if ($pluginOutput -ne $expectedPluginOutput) {
+        Stop-WithError (
+            "Linux protoc-gen-go validation failed. " +
+            "Expected: $expectedPluginOutput. Obtained: $pluginOutput"
+        )
+    }
+
+    Write-Log "Linux protoc validated: $protocOutput"
+    Write-Log "Linux protoc-gen-go validated: $pluginOutput"
 }
 
 function Test-Docker {
@@ -446,12 +631,12 @@ function Test-Docker {
 function Test-Kind {
     param([string]$ExpectedVersion)
 
-    $output = @(
-        & wsl.exe --distribution $Distribution --exec kind version
-    ) -join " "
+    $output = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", "kind", "version"
+    )
 
     if (
-        $LASTEXITCODE -ne 0 -or
         $output -notmatch "^kind v$([regex]::Escape($ExpectedVersion))(\s|$)"
     ) {
         Stop-WithError "Kind version validation failed. Expected: $ExpectedVersion. Obtained: $output"
@@ -463,12 +648,12 @@ function Test-Kind {
 function Test-Kubectl {
     param([string]$ExpectedVersion)
 
-    $output = @(
-        & wsl.exe --distribution $Distribution --exec kubectl version --client
-    ) -join "`n"
+    $output = Invoke-WslOutput -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", "kubectl", "version", "--client"
+    )
 
     if (
-        $LASTEXITCODE -ne 0 -or
         $output -notmatch "Client Version: v$([regex]::Escape($ExpectedVersion))\b"
     ) {
         Stop-WithError "kubectl version validation failed. Expected: $ExpectedVersion. Obtained: $output"
@@ -542,6 +727,18 @@ function Test-Cluster {
         "get", "pods", "-A"
     )
 
+    Write-Log "Waiting for CoreDNS deployment to become available."
+
+    Invoke-Wsl -Arguments @(
+        "--distribution", $Distribution,
+        "--exec", "kubectl",
+        "--context", "kind-memorydb",
+        "--namespace", "kube-system",
+        "rollout", "status",
+        "deployment/coredns",
+        "--timeout=180s"
+    )
+
     Write-Log "Kubernetes cluster validation completed."
 }
 
@@ -592,6 +789,8 @@ function Main {
     Write-Host ""
     Write-Log "Selected distribution: $script:Distribution"
     Write-Log "Go: $($versions.GO_VERSION)"
+    Write-Log "protoc: $($versions.PROTOC_VERSION)"
+    Write-Log "protoc-gen-go: $($versions.PROTOC_GEN_GO_VERSION)"
     Write-Log "Kind: $($versions.KIND_VERSION)"
     Write-Log "kubectl: $($versions.KUBECTL_VERSION)"
     Write-Log "Node image: $($versions.KIND_NODE_IMAGE)"
@@ -602,16 +801,35 @@ function Main {
                 & (Join-Path $ScriptDirectory "Install-Go.ps1")
                 Test-WindowsGo -ExpectedVersion $versions.GO_VERSION
             }
-        }
 
-        Invoke-Step -Name "Docker Engine on WSL2" -Action {
-            & (Join-Path $ScriptDirectory "Install-Docker.ps1") `
-                -Distribution $script:Distribution
+            Invoke-Step -Name "Windows Protobuf" -Action {
+                & (Join-Path $ScriptDirectory "Install-Protobuf.ps1")
+
+                Test-WindowsProtobuf `
+                    -ExpectedProtocVersion $versions.PROTOC_VERSION `
+                    -ExpectedPluginVersion $versions.PROTOC_GEN_GO_VERSION
+            }
+        }
+        else {
+            Write-Log "Skipping native Windows Go and Protobuf installation."
         }
 
         Invoke-Step -Name "Go on WSL2" -Action {
             Invoke-LinuxSetupScript -ScriptName "install-go.sh"
             Test-LinuxGo -ExpectedVersion $versions.GO_VERSION
+        }
+
+        Invoke-Step -Name "Protobuf on WSL2" -Action {
+            Invoke-LinuxSetupScript -ScriptName "install-protobuf.sh"
+
+            Test-LinuxProtobuf `
+                -ExpectedProtocVersion $versions.PROTOC_VERSION `
+                -ExpectedPluginVersion $versions.PROTOC_GEN_GO_VERSION
+        }
+
+        Invoke-Step -Name "Docker Engine on WSL2" -Action {
+            & (Join-Path $ScriptDirectory "Install-Docker.ps1") `
+                -Distribution $script:Distribution
         }
 
         Invoke-Step -Name "Kind on WSL2" -Action {

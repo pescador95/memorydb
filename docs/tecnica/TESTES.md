@@ -2,419 +2,221 @@
 
 ## 1. Objetivo
 
-Este documento descreve os procedimentos de validação do MemoryDB, centralizados em `scripts/test/` e orquestrados pelo script `scripts/test.sh`.
+Este documento descreve as verificações automatizadas do MemoryDB: validações Go executadas localmente e testes de integração em um cluster Kubernetes local (Kind).
 
-O projeto utiliza um workspace Go com múltiplos módulos independentes. Por isso, as verificações de análise estática, testes, compilação e cobertura são executadas individualmente em cada módulo.
+O workspace contém sete módulos Go independentes. As etapas Go percorrem cada módulo individualmente, respeitando seu próprio `go.mod`. A pipeline Kubernetes constrói e executa a aplicação em containers e valida sua integração com Deployment, Service, probes, EndpointSlice e ciclo de vida dos Pods.
 
-O objetivo é manter um processo padronizado de validação, facilitar a execução local e garantir que as mesmas verificações possam ser utilizadas em ambientes de integração contínua.
+Os pontos de entrada oficiais são:
+
+```bash
+bash scripts/test/local.sh [etapa]
+bash scripts/test/kubernetes.sh [etapa]
+```
+
+A documentação completa de setup, codegen e build está em [`scripts/README.md`](../../scripts/README.md).
 
 ## 2. Pré-requisitos
 
-Para executar os procedimentos de teste, é necessário ter:
+### 2.1. Testes locais
 
-- Go instalado e disponível no `PATH`;
+- Go compatível com a versão do projeto e disponível no `PATH`;
 - Bash;
-- utilitários de linha de comando utilizados pelos scripts: `find`, `xargs`, `dirname`, `awk`, `sort`, `tail`, `mktemp`, `rm`, `mkdir` e `cat`;
-- `gofmt` e `go tool cover`, disponibilizados pela instalação do Go.
+- `gofmt` e `go tool cover`, fornecidos pela instalação Go;
+- utilitários Unix utilizados pelos scripts, como `find`, `xargs`, `awk`, `sort`, `tail`, `mktemp` e `rm`.
 
-Em ambientes Windows, recomenda-se utilizar um ambiente Bash compatível, como Git Bash.
+No Windows, utilize Git Bash ou outro ambiente Bash compatível.
 
-A partir da raiz do repositório, execute:
+### 2.2. Testes Kubernetes
 
-```bash
-./scripts/test.sh
-```
+- Cluster Kubernetes acessível pelo contexto selecionado;
+- Kind e Docker, quando for construir/carregar a imagem local;
+- kubectl com suporte a `apply -k`, `port-forward`, `rollout`, `EndpointSlice` e consultas JSONPath;
+- Go para executar o cliente de demonstração;
+- curl;
+- manifests em `deploy/kubernetes/`.
 
-O script identifica automaticamente a raiz do repositório com base na localização dos próprios arquivos, não dependendo do diretório de trabalho a partir do qual foi iniciado.
+O padrão é o cluster Kind `memorydb`, contexto `kind-memorydb`, namespace `default`, Deployment `memorydb` e Service `memorydb`.
 
-As etapas que percorrem os módulos verificam a existência do respectivo `go.mod` antes de executar os comandos Go.
+A pipeline de testes não instala ferramentas nem cria automaticamente o cluster. Utilize os scripts de `scripts/setup/` para preparar o ambiente.
 
-A etapa `format` percorre os arquivos Go do repositório, enquanto as etapas que executam comandos Go nos módulos utilizam a lista centralizada em `scripts/test/common.sh`.
-
-## 3. Organização dos módulos
-
-As verificações são executadas nos seguintes sete módulos:
+## 3. Organização dos módulos Go
 
 | Módulo | Diretório |
 |---|---|
 | API | `api/` |
 | Driver Go | `drivers/go/` |
-| Protocolo Protobuf gerado | `protocol/generated/go/` |
+| Protobuf gerado | `protocol/generated/go/` |
 | Servidor | `server/` |
-| Componentes compartilhados | `shared/` |
-| Transporte TCP Go | `transport/tcp/go/` |
+| Shared | `shared/` |
+| Transporte TCP | `transport/tcp/go/` |
 | Storage | `storage/go/` |
 
-O módulo Storage possui seu próprio `go.mod` e é validado independentemente do módulo Server. Sua extração para um módulo Go independente não altera o fato de que, na execução do servidor, Storage é utilizado como biblioteca no mesmo processo.
+O schema está em `protocol/proto/memorydb/v1/memorydb.proto`. O schema não é um módulo Go; os bindings gerados são validados pelo módulo `protocol/generated/go/`.
 
-O schema Protocol Buffers utilizado pelo projeto está localizado em:
+A lista de módulos é centralizada em `scripts/test/local/common.sh`.
 
-```text
-protocol/proto/memorydb/v1/memorydb.proto
-```
+## 4. Pipeline local
 
-Esse diretório contém a definição do protocolo, mas não constitui um módulo Go independente. A implementação gerada para Go é validada pelo módulo `protocol/generated/go/`.
-
-A lista dos módulos é mantida em `scripts/test/common.sh`, por meio da variável `MODULES`.
-
-## 4. Execução dos testes
-
-O script principal aceita uma etapa como argumento:
+### 4.1. Uso
 
 ```bash
-./scripts/test.sh [etapa]
+bash scripts/test/local.sh
+bash scripts/test/local.sh all
+bash scripts/test/local.sh format
+bash scripts/test/local.sh vet
+bash scripts/test/local.sh unit
+bash scripts/test/local.sh race
+bash scripts/test/local.sh build
+bash scripts/test/local.sh coverage
+bash scripts/test/local.sh uncovered
+bash scripts/test/local.sh help
 ```
 
-Quando nenhuma etapa é informada, o comportamento padrão é executar `all`.
+Sem argumento, a etapa `all` é executada. A pipeline interrompe a execução quando uma etapa falha.
 
-### 4.1. Etapas disponíveis
+### 4.2. Etapas
 
-| Etapa | Descrição |
+| Etapa | Comando/efeito |
 |---|---|
-| `format` | Verifica a formatação dos arquivos Go. |
-| `vet` | Executa a análise estática com `go vet`. |
-| `unit` | Executa os testes unitários. |
-| `race` | Executa os testes com o detector de condições de corrida. |
-| `build` | Valida a compilação dos módulos. |
-| `coverage` | Executa os testes e gera os relatórios de cobertura. |
-| `uncovered` | Identifica arquivos e blocos de código sem cobertura completa. |
-| `all` | Executa todas as etapas na sequência definida pelo projeto. |
-| `help` | Exibe a ajuda de utilização. |
+| `format` | Executa `gofmt -l` em todos os arquivos Go fora de `.git`; não altera arquivos |
+| `vet` | Executa `go vet ./...` em cada módulo |
+| `unit` | Executa `go test -count=1 ./...` em cada módulo |
+| `race` | Executa `go test -race -count=1 ./...` em cada módulo |
+| `build` | Executa `go build ./...` em cada módulo |
+| `coverage` | Executa testes com `-coverprofile`, apresenta cobertura por arquivo e gera HTML |
+| `uncovered` | Lê os perfis existentes e apresenta arquivos sem cobertura e blocos não executados |
 
-Também são aceitos `-h` e `--help`.
+A ordem de `all` é `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered`.
 
-Exemplos:
+### 4.3. Cobertura
 
-```bash
-# Executa todas as etapas
-./scripts/test.sh
+Os artefatos são gravados em `coverage/`, na raiz do repositório. Cada módulo recebe um perfil `.out`, um relatório HTML e uma entrada em `index.html`.
 
-# Executa todas as etapas explicitamente
-./scripts/test.sh all
-
-# Executa somente a verificação de formatação
-./scripts/test.sh format
-
-# Executa somente os testes unitários
-./scripts/test.sh unit
-
-# Executa os testes com detector de condições de corrida
-./scripts/test.sh race
-
-# Gera os relatórios de cobertura
-./scripts/test.sh coverage
-
-# Analisa os blocos sem cobertura
-./scripts/test.sh uncovered
-
-# Exibe a ajuda
-./scripts/test.sh help
-```
-
-O script aceita no máximo um argumento. Uma etapa desconhecida ou a passagem de argumentos adicionais resulta na exibição da ajuda e no encerramento com erro.
-
-## 5. Etapas de validação
-
-### 5.1. Formatação
-
-Comando:
+A etapa `uncovered` depende dos perfis gerados anteriormente por `coverage`; se eles não existirem, execute primeiro:
 
 ```bash
-./scripts/test.sh format
+bash scripts/test/local.sh coverage
+bash scripts/test/local.sh uncovered
 ```
 
-A etapa verifica todos os arquivos com extensão `.go` existentes no repositório, excluindo o diretório `.git`.
+O diretório `coverage/` é saída gerada e não deve ser versionado.
 
-A verificação utiliza:
+## 5. Pipeline Kubernetes
+
+### 5.1. Uso
 
 ```bash
-gofmt -l
+bash scripts/test/kubernetes.sh
+bash scripts/test/kubernetes.sh all
+bash scripts/test/kubernetes.sh preflight
+bash scripts/test/kubernetes.sh cluster
+bash scripts/test/kubernetes.sh image
+bash scripts/test/kubernetes.sh deploy
+bash scripts/test/kubernetes.sh smoke
+bash scripts/test/kubernetes.sh readiness
+bash scripts/test/kubernetes.sh liveness
+bash scripts/test/kubernetes.sh shutdown
+bash scripts/test/kubernetes.sh resilience
 ```
 
-Os arquivos são identificados por `find` e encaminhados ao `gofmt` por meio de `xargs`.
+Sem argumento, executa `all`, na ordem: `preflight`, `cluster`, `image`, `deploy`, `smoke`, `readiness`, `liveness`, `shutdown` e `resilience`.
 
-Caso sejam encontrados arquivos fora do padrão de formatação, seus caminhos são apresentados na saída e a etapa falha.
+A pipeline `all` altera o cluster: constrói/carrega a imagem, aplica manifests e exclui Pods nas etapas de shutdown e resiliência. Execute somente em um cluster de teste.
 
-Essa verificação não modifica os arquivos. Para aplicar a formatação, utilize `gofmt -w` nos arquivos que precisam de correção.
+### 5.2. Etapas e critérios
 
-### 5.2. Análise estática
-
-Comando:
-
-```bash
-./scripts/test.sh vet
-```
-
-Executa:
-
-```bash
-go vet ./...
-```
-
-O comando é executado individualmente em cada módulo, verificando possíveis problemas estáticos no código Go.
-
-### 5.3. Testes unitários
-
-Comando:
-
-```bash
-./scripts/test.sh unit
-```
-
-Executa:
-
-```bash
-go test -count=1 ./...
-```
-
-Os testes são executados individualmente em cada módulo.
-
-A opção `-count=1` desabilita o reaproveitamento do resultado em cache dos testes, garantindo uma nova execução.
-
-### 5.4. Testes com detector de condições de corrida
-
-Comando:
-
-```bash
-./scripts/test.sh race
-```
-
-Executa:
-
-```bash
-go test -race -count=1 ./...
-```
-
-A etapa utiliza o detector de condições de corrida do Go para identificar acessos concorrentes à memória que não estejam devidamente sincronizados.
-
-Assim como na etapa unitária, `-count=1` força uma nova execução dos testes.
-
-### 5.5. Compilação
-
-Comando:
-
-```bash
-./scripts/test.sh build
-```
-
-Executa:
-
-```bash
-go build ./...
-```
-
-A compilação é realizada individualmente em cada módulo, validando a construção dos pacotes e suas dependências.
-
-### 5.6. Cobertura de testes
-
-Comando:
-
-```bash
-./scripts/test.sh coverage
-```
-
-Essa etapa executa os testes de cada módulo utilizando:
-
-```bash
-go test -coverprofile=<arquivo> ./...
-```
-
-Os perfis são armazenados no diretório `coverage/`, na raiz do repositório.
-
-Cada módulo possui um arquivo de cobertura próprio:
-
-| Módulo | Perfil |
+| Etapa | Verificações |
 |---|---|
-| `api` | `coverage/api.out` |
-| `drivers/go` | `coverage/drivers_go.out` |
-| `protocol/generated/go` | `coverage/protocol_generated_go.out` |
-| `server` | `coverage/server.out` |
-| `shared` | `coverage/shared.out` |
-| `transport/tcp/go` | `coverage/transport_tcp_go.out` |
-| `storage/go` | `coverage/storage_go.out` |
+| `preflight` | Ferramentas requeridas, acesso ao contexto, existência do Deployment e Service |
+| `cluster` | API acessível, todos os nodes Ready e listagem dos pods em `kube-system` |
+| `image` | Build da imagem Docker e carregamento no cluster Kind |
+| `deploy` | `kubectl apply -k deploy/kubernetes/` e conclusão do rollout |
+| `smoke` | `/livez` e `/readyz` retornam HTTP 200; cliente Go executa PING, SET, GET e DELETE via Service |
+| `readiness` | `/readyz` retorna HTTP 200 e o Service publica pelo menos um endpoint com `ready=true` |
+| `liveness` | A livenessProbe do Deployment aponta para `/livez` na porta health e o endpoint retorna HTTP 200 |
+| `shutdown` | Mantém conexão TCP com frame incompleto, solicita exclusão do Pod e observa HTTP 503 em `/readyz` e endpoint `ready=false`; depois aguarda a recuperação do Deployment |
+| `resilience` | Exclui um Pod pronto, aguarda sua substituição por outro Pod pronto e verifica a recuperação de `/readyz` |
 
-O nome dos arquivos substitui as barras dos caminhos dos módulos por sublinhados.
+Os helpers e scripts ficam em `scripts/test/kubernetes/`. A configuração compartilhada de contexto, namespace, nomes e port-forward fica em `common.sh`.
 
-Após a execução dos testes, os perfis são utilizados para calcular a cobertura por módulo e gerar relatórios HTML.
+### 5.3. Configuração
 
-São gerados os seguintes relatórios:
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `KUBE_CONTEXT` | `kind-memorydb` | Contexto Kubernetes |
+| `NAMESPACE` | `default` | Namespace |
+| `DEPLOYMENT` | `memorydb` | Deployment |
+| `POD_SELECTOR` | `app.kubernetes.io/name=memorydb` | Seletor de Pods |
+| `SERVICE` | `memorydb` | Service |
+| `IMAGE` | `memorydb:local` | Imagem Docker |
+| `KIND_CLUSTER` | `memorydb` | Nome do cluster Kind |
+| `TCP_LOCAL_PORT` | `16380` | Porta local para encaminhamento TCP |
+| `HEALTH_LOCAL_PORT` | `18081` | Porta local para encaminhamento HTTP |
+| `ROLLOUT_TIMEOUT` | `180s` | Prazo para rollout |
+| `CLUSTER_TIMEOUT` | `180s` | Prazo para nodes Ready |
+| `GO_VERSION` | `1.27.4` | Build arg usado no Dockerfile |
+| `SHUTDOWN_OBSERVATION_TIMEOUT` | `8` | Janela para observar shutdown, em segundos |
+| `POLL_INTERVAL` | `0.3` | Intervalo de polling, em segundos |
 
-| Módulo | Relatório HTML |
-|---|---|
-| `api` | `coverage/api.html` |
-| `drivers/go` | `coverage/drivers_go.html` |
-| `protocol/generated/go` | `coverage/protocol_generated_go.html` |
-| `server` | `coverage/server.html` |
-| `shared` | `coverage/shared.html` |
-| `transport/tcp/go` | `coverage/transport_tcp_go.html` |
-| `storage/go` | `coverage/storage_go.html` |
-
-Também é gerado:
-
-```text
-coverage/index.html
-```
-
-Esse arquivo funciona como índice para acessar os relatórios individuais.
-
-Os relatórios HTML são produzidos com `go tool cover`.
-
-O resumo apresentado no terminal também classifica os arquivos conforme a cobertura de suas instruções:
-
-- **FULL:** todas as instruções contabilizadas possuem cobertura;
-- **PARTIAL:** existe cobertura, mas nem todas as instruções foram executadas;
-- **ZERO:** nenhuma instrução contabilizada possui cobertura.
-
-A classificação é calculada a partir dos contadores dos perfis de cobertura. Um bloco é considerado coberto quando seu contador de execução é maior que zero.
-
-A etapa também apresenta a cobertura total de cada módulo e o resumo por arquivo.
-
-### 5.7. Análise de código não coberto
-
-Comando:
+Exemplo:
 
 ```bash
-./scripts/test.sh uncovered
+KUBE_CONTEXT=kind-memorydb \
+ROLLOUT_TIMEOUT=240s \
+bash scripts/test/kubernetes.sh deploy
 ```
 
-Essa etapa analisa os perfis `.out` produzidos pela etapa `coverage`.
+### 5.4. Semântica dos health checks
 
-Para cada módulo, identifica:
+O servidor expõe:
 
-- arquivos sem cobertura;
-- arquivos com cobertura parcial;
-- percentual de cobertura;
-- quantidade de instruções cobertas em relação ao total;
-- blocos e intervalos de linhas não cobertos.
+- `GET /livez`: retorna HTTP 200 quando o handler HTTP está atendendo. É usado pela startupProbe e livenessProbe.
+- `GET /readyz`: retorna HTTP 200 quando o servidor TCP está pronto para aceitar conexões; retorna HTTP 503 quando não está pronto. É usado pela readinessProbe.
 
-A análise utiliza `awk` para interpretar os perfis e `sort` para organizar os resultados.
+Durante o shutdown, o servidor TCP é encerrado primeiro. A prontidão passa a ser falsa enquanto o servidor HTTP de health permanece disponível durante a drenagem, permitindo que `/readyz` informe HTTP 503 antes do encerramento do endpoint HTTP.
 
-Os resultados são apresentados no terminal, sem gerar um relatório adicional persistente.
+O teste `liveness` não força uma falha da aplicação. Ele verifica a configuração declarada no Deployment e a resposta saudável de `/livez`; não deve ser interpretado como teste de reinicialização após falha de liveness.
 
-A análise considera como não cobertos os blocos cujo contador de execução é zero. Para arquivos parcialmente cobertos, são apresentados os intervalos de linhas correspondentes aos blocos não executados.
+### 5.5. Limites dos testes Kubernetes
 
-**Dependência:** a etapa exige que os sete perfis de cobertura estejam presentes em `coverage/`. Caso o diretório ou algum perfil não exista, a execução é interrompida e o script orienta a executar:
+- `shutdown` valida o comportamento observado em uma exclusão de Pod, com uma conexão TCP que envia apenas um byte de um frame incompleto. Não é um teste de carga.
+- `resilience` valida a autorrecuperação do Deployment após exclusão voluntária de Pod. Não simula falha de node, perda de rede, indisponibilidade do control plane ou falha de storage.
+- `smoke` valida o caminho básico do cliente real, não latência, throughput ou capacidade máxima.
+- Os testes não validam persistência. O Storage e o estado de idempotência são em memória e são perdidos com a reinicialização do processo.
+- O estado `serving` ou `terminating` de um EndpointSlice pode variar durante a terminação; o critério automatizado de shutdown exige `/readyz` HTTP 503 e `ready=false`.
+
+## 6. Execução recomendada
+
+Para mudanças de código Go:
 
 ```bash
-./scripts/test.sh coverage
+bash scripts/test/local.sh all
 ```
 
-A etapa `uncovered` não executa novamente os testes nem atualiza os perfis. Ela utiliza os arquivos gerados pela execução anterior de `coverage`.
-
-### 5.8. Testes de dimensionamento e detecção de recursos
-
-O pacote `server/resources` pertence ao módulo `server`; ele não é um oitavo módulo Go. Seus testes são executados junto com os demais pacotes do módulo:
+Para validar a integração no Kind após preparar o cluster:
 
 ```bash
-cd server
-go test ./resources/...
-go test -race ./resources/...
+bash scripts/test/kubernetes.sh preflight
+bash scripts/test/kubernetes.sh image
+bash scripts/test/kubernetes.sh deploy
+bash scripts/test/kubernetes.sh smoke
+bash scripts/test/kubernetes.sh readiness
+bash scripts/test/kubernetes.sh liveness
 ```
 
-A suíte contém testes unitários e de integração com arquivos temporários para a descoberta de montagens e memberships de cgroups, resolução de hierarquias, limites herdados, valores ilimitados, caminhos inválidos, erros de leitura, parsing de variáveis de ambiente, cálculo de perfis e validação de overrides.
-
-Os arquivos específicos de plataforma utilizam build tags:
-- `*_linux.go` e testes `//go:build linux` são compilados e executados em Linux;
-- `detector_windows.go` e testes `//go:build windows` são compilados e executados em Windows;
-- `detector_unsupported.go` atende plataformas diferentes de Linux e Windows.
-
-Uma execução no WSL Ubuntu valida o caminho Linux. Ela não executa os testes Windows; para validar esse caminho é necessária uma execução em Windows ou uma compilação/teste cruzado apropriado.
-
-## 6. Pipeline completo
-
-Comando:
+Para validar os comportamentos disruptivos, em cluster de teste:
 
 ```bash
-./scripts/test.sh all
+bash scripts/test/kubernetes.sh shutdown
+bash scripts/test/kubernetes.sh resilience
 ```
 
-O pipeline executa as etapas na seguinte ordem:
+A pipeline Kubernetes completa também pode ser executada com:
 
-| Ordem | Etapa | Objetivo |
-|---:|---|---|
-| 1 | `format` | Verificar a formatação do código Go. |
-| 2 | `vet` | Executar a análise estática. |
-| 3 | `unit` | Executar os testes unitários. |
-| 4 | `race` | Verificar condições de corrida. |
-| 5 | `build` | Validar a compilação. |
-| 6 | `coverage` | Gerar os perfis e relatórios de cobertura. |
-| 7 | `uncovered` | Identificar código sem cobertura completa. |
-
-Cada etapa é executada por meio de seu respectivo script em `scripts/test/`.
-
-O script principal e os scripts individuais utilizam `set -euo pipefail`, interrompendo a execução diante de falhas.
-
-Consequentemente, se uma etapa falhar, as etapas seguintes não serão executadas.
-
-Ao concluir todas as etapas, o script apresenta a mensagem:
-
-```text
-PIPELINE CONCLUÍDO COM SUCESSO
+```bash
+bash scripts/test/kubernetes.sh all
 ```
 
-## 7. Validação integral registrada em 27/11/2026
+## 7. Relação com os testes Go
 
-Em 27/11/2026, o usuário executou `./scripts/test.sh` no WSL Ubuntu. Todas as etapas do pipeline foram concluídas com sucesso:
-
-- `format`;
-- `vet`;
-- `unit`;
-- `race`;
-- `build`;
-- `coverage`;
-- `uncovered`.
-
-A execução percorreu os sete módulos do workspace. O pacote `server/resources` foi incluído nas etapas do módulo `server`.
-
-### Cobertura observada
-
-| Módulo | Cobertura |
-|---|---:|
-| `api` | 97,6% |
-| `drivers/go` | 95,3% |
-| `protocol/generated/go` | 0,0% |
-| `server` | 95,1% |
-| `shared` | 100,0% |
-| `transport/tcp/go` | 98,3% |
-| `storage/go` | 98,2% |
-
-O código Protobuf gerado apresentou 0,0% por não possuir testes próprios. No módulo `server`, `server/resources` apresentou 96,3% de cobertura. Nenhum arquivo do pacote `server/resources` ficou na categoria sem cobertura; alguns arquivos permaneceram parcialmente cobertos.
-
-A etapa `uncovered` listou blocos não executados em diferentes componentes. Cobertura parcial não é, por si só, uma falha: os caminhos restantes devem ser avaliados pelo comportamento que representam, e não apenas pelo percentual.
-
-**Escopo da evidência:** essa execução comprova o resultado do pipeline Linux informado nessa data. Ela não substitui uma execução em Windows para os caminhos protegidos por build tags Windows, nem garante que alterações posteriores continuem aprovadas.
-
-## 8. Artefatos gerados
-
-A execução da etapa `coverage` gera os seguintes artefatos:
-
-```text
-coverage/
-├── api.out
-├── api.html
-├── drivers_go.out
-├── drivers_go.html
-├── protocol_generated_go.out
-├── protocol_generated_go.html
-├── server.out
-├── server.html
-├── shared.out
-├── shared.html
-├── transport_tcp_go.out
-├── transport_tcp_go.html
-├── storage_go.out
-├── storage_go.html
-└── index.html
-```
-
-Os arquivos `.out` são perfis de cobertura produzidos pelo `go test`.
-
-Os arquivos `.html` são relatórios individuais gerados pelo `go tool cover`.
-
-O arquivo `index.html` reúne os links para os relatórios individuais.
-
-O diretório `coverage/` é ignorado pelo Git por meio da regra:
-
-```gitignore
-/coverage/
-```
+Os testes Go unitários, de integração e de concorrência continuam sendo a principal validação determinística dos componentes internos. Os scripts Kubernetes verificam o comportamento integrado da aplicação no ambiente de execução e não substituem os testes de pacote, `-race`, `go vet` ou cobertura.
