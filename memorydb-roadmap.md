@@ -677,7 +677,7 @@ A fase reúne evoluções operacionais e melhorias de confiabilidade que vão al
 
 A implementação inicial de idempotência foi concluída. Parte da robustez operacional do servidor também foi implementada, incluindo timeouts de I/O, limites de conexões e encerramento forçado.
 
-Permanecem pendentes observabilidade, melhorias operacionais adicionais, experiência de utilização e evoluções de confiabilidade que dependem de decisões futuras.
+O logging operacional estruturado foi implementado em 05/12/2026. Permanecem pendentes a instrumentação de métricas e tracing, a exportação/centralização da telemetria, melhorias operacionais adicionais, experiência de utilização e evoluções de confiabilidade que dependem de decisões futuras.
 
 #### 12.1. Robustez operacional
 
@@ -702,10 +702,15 @@ Permanecem pendentes observabilidade, melhorias operacionais adicionais, experi�
 - [x] Expor configuração de recursos por variáveis de ambiente e API Go pública.
 - [x] Validar a soma dos orçamentos e a compatibilidade com os recursos detectados.
 
+**Implementado — logging operacional (05/12/2026)**
+
+- [x] Padronizar logs operacionais estruturados em JSON com `log/slog`.
+- [x] Registrar erros classificados de processamento de conexões TCP sem acoplar o Handler ao logger.
+- [x] Configurar o nível mínimo de log por `MEMORYDB_LOG_LEVEL` (`DEBUG`, `INFO`, `WARN`, `ERROR`), com padrão `INFO`.
+- [x] Registrar eventos essenciais de inicialização, configuração de recursos, falhas de startup/runtime e encerramento.
+
 **Pendências**
 
-- [ ] Padronizar logs estruturados.
-- [ ] Melhorar a observabilidade de erros de processamento no servidor.
 - [ ] Revisar e evoluir mensagens e códigos de erro conforme novos requisitos.
 - [ ] Avaliar a necessidade de timeout global para operações no servidor.
 - [ ] Avaliar proteção contra clientes que mantêm conexões abertas sem enviar requisições completas, considerando os limites já impostos pelo timeout de leitura.
@@ -719,6 +724,7 @@ Permanecem pendentes observabilidade, melhorias operacionais adicionais, experi�
 | Timeout de leitura TCP | `MEMORYDB_READ_TIMEOUT` | 30 segundos |
 | Timeout de escrita TCP | `MEMORYDB_WRITE_TIMEOUT` | 10 segundos |
 | Timeout de shutdown | `MEMORYDB_SHUTDOWN_TIMEOUT` | 10 segundos |
+| Nível mínimo dos logs | `MEMORYDB_LOG_LEVEL` | `INFO` |
 
 O timeout de conexão (`MEMORYDB_DIAL_TIMEOUT`) pertence à configuração do cliente. Os parâmetros da tabela são configurações operacionais do servidor. Os limites de conexões, requisições, frames, Storage e idempotência pertencem ao dimensionamento de recursos e são detalhados em `docs/tecnica/RECURSOS.md`.
 
@@ -729,6 +735,8 @@ O timeout de leitura também limita a espera pelo próximo frame. Portanto, cone
 O limite de conexões representa o número máximo de conexões TCP simultâneas admitidas. Não representa um limite de operações por conexão, não implementa multiplexação e não substitui limites adicionais de consumo de recursos.
 
 O fechamento forçado durante o shutdown interrompe operações de I/O TCP por meio do fechamento das conexões. Não representa cancelamento genérico de qualquer operação interna que possa ser executada futuramente pelo Handler.
+
+O logging operacional utiliza a biblioteca padrão `log/slog`, produz JSON em stdout e inclui a origem do registro. O logger é configurado no ponto de composição e injetado no servidor TCP; o Handler apenas classifica os erros e não depende da implementação de logging. O sistema não registra cada operação de negócio nem inclui chaves, valores ou payloads das requisições. A coleta, rotação e retenção dos logs são responsabilidades do ambiente de execução.
 
 A evolução operacional deverá priorizar previsibilidade, controle de recursos e capacidade de diagnosticar falhas sem introduzir complexidade desnecessária no núcleo do banco.
 
@@ -838,18 +846,51 @@ A implementação inicial de idempotência está concluída para o servidor e o 
 
 #### 12.3. Observabilidade
 
-**Status: planejada**
+**Status: parcialmente concluída — logging operacional implementado; métricas e tracing planejados.**
+
+##### 12.3.1. Logging operacional
+
+**Status: concluído em 05/12/2026.**
+
+- [x] Utilizar `log/slog` da biblioteca padrão, sem dependência de fornecedor externo.
+- [x] Emitir registros estruturados em JSON para stdout.
+- [x] Incluir a origem do registro (`AddSource`).
+- [x] Configurar nível mínimo por `MEMORYDB_LOG_LEVEL`, com padrão `INFO` e níveis `DEBUG`, `INFO`, `WARN` e `ERROR`.
+- [x] Registrar configuração de recursos, início dos servidores, solicitação e resultado do shutdown e falhas de startup/runtime.
+- [x] Classificar erros de processamento TCP no Handler e registrá-los no Server com `operation` e `error`.
+- [x] Suprimir erros de I/O `DEBUG` causados pelo fechamento de conexões durante shutdown, mantendo `WARN` e `ERROR`.
+- [x] Evitar registrar chaves, valores e payloads das requisições ou emitir um log por comando.
+- [x] Testar níveis, formato JSON, classificação e integração com o ciclo de vida.
+
+A implementação mantém o Handler independente de `log/slog`: ele retorna erros classificados, enquanto o Server aplica a severidade e o logger recebido por injeção. O executável configura o logger no ponto de composição. Os logs são escritos em stdout; coleta, rotação e retenção ficam a cargo do ambiente de execução.
+
+A validação local completa foi executada em 05/12/2026 por `bash scripts/test/local.sh`, com as etapas `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered` concluídas. O pacote `server/internal/logging` apresentou 100% de cobertura; o módulo `server`, 92,6%.
+
+##### 12.3.2. Métricas e tracing
+
+**Status: planejados; não implementados.**
 
 - [ ] Definir métricas de conexões ativas.
 - [ ] Medir quantidade de operações por comando.
 - [ ] Medir latência das operações.
 - [ ] Medir erros por categoria.
-- [ ] Monitorar uso de memória.
-- [ ] Avaliar integração com Prometheus.
-- [ ] Avaliar instrumentação com OpenTelemetry.
-- [ ] Criar dashboards e alertas operacionais.
+- [ ] Monitorar uso de memória e limites de recursos.
+- [ ] Definir convenções de atributos e cardinalidade para métricas.
+- [ ] Avaliar integração de métricas com Prometheus.
+- [ ] Instrumentar traces distribuídos com OpenTelemetry.
+- [ ] Definir propagação de contexto e correlação entre cliente, servidor e operações.
+- [ ] Avaliar exportação OTLP por OpenTelemetry Collector.
+- [ ] Criar dashboards e alertas operacionais no Grafana.
 
-A observabilidade deverá permitir identificar gargalos, falhas de comunicação, saturação de recursos e comportamento anormal do servidor.
+##### 12.3.3. Coleta e centralização de logs
+
+**Status: planejadas; não implementadas.**
+
+- [ ] Avaliar coleta dos logs JSON de stdout pelo ambiente de execução ou OpenTelemetry Collector.
+- [ ] Avaliar exportação e centralização em Grafana Loki.
+- [ ] Definir retenção, consulta e correlação dos logs com traces.
+
+A stack futura poderá reutilizar conceitos e ferramentas já empregados no Agenda Fácil — Prometheus, OpenTelemetry, Collector, Loki, Tempo e Grafana — mas a integração deverá ser projetada para o MemoryDB e permanecer opcional. O servidor deverá continuar funcional sem esses serviços.
 
 A instrumentação deverá respeitar o desacoplamento arquitetural. O núcleo da Engine e o Storage não deverão depender diretamente de ferramentas específicas de monitoramento.
 
@@ -1005,7 +1046,7 @@ O projeto pode avançar para as próximas evoluções sem depender de novas func
 | 9 | Consolidação e documentação | Concluída |
 | 10 | Driver Java | Planejada |
 | 11 | TTL | Planejada |
-| 12 | Robustez, confiabilidade e utilização | Parcialmente concluída; dimensionamento de recursos concluído |
+| 12 | Robustez, confiabilidade e utilização | Parcialmente concluída; dimensionamento e logging operacional concluídos |
 | 13 | Segurança | Planejada |
 | 14 | Protocolos alternativos | Planejada |
 | 15 | Persistência | Futura |

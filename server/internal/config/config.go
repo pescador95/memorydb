@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
+	"github.com/pescador95/memorydb/server/internal/logging"
 	"github.com/pescador95/memorydb/server/resources"
 	sharedconfig "github.com/pescador95/memorydb/shared/config"
 )
@@ -14,9 +16,11 @@ const (
 	envReadTimeout     = "MEMORYDB_READ_TIMEOUT"
 	envWriteTimeout    = "MEMORYDB_WRITE_TIMEOUT"
 	envHealthAddress   = "MEMORYDB_HEALTH_ADDR"
+	envLogLevel        = "MEMORYDB_LOG_LEVEL"
 
 	defaultHealthAddress   = ":8081"
 	defaultShutdownTimeout = 10 * time.Second
+	defaultLogLevel        = "INFO"
 )
 
 // Config reúne as configurações operacionais e os recursos calculados
@@ -30,6 +34,7 @@ type Config struct {
 	ReadTimeout     time.Duration
 	WriteTimeout    time.Duration
 	HealthAddress   string
+	LogLevel        slog.Level
 	Resources       resources.ResourceConfig
 }
 
@@ -69,6 +74,11 @@ func loadWithResourceConfig(
 		defaultHealthAddress,
 	)
 
+	logLevel, err := logging.ParseLevel(environmentValue(envLogLevel, defaultLogLevel))
+	if err != nil {
+		return Config{}, fmt.Errorf("load log configuration from %s: %w", envLogLevel, err)
+	}
+
 	shutdownTimeout, err := loadDuration(
 		envShutdownTimeout,
 		defaultShutdownTimeout,
@@ -99,6 +109,7 @@ func loadWithResourceConfig(
 		ReadTimeout:     readTimeout,
 		WriteTimeout:    writeTimeout,
 		HealthAddress:   healthAddress,
+		LogLevel:        logLevel,
 		Resources:       resourceConfig,
 	}, nil
 }

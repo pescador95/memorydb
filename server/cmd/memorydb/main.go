@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"github.com/pescador95/memorydb/server/internal/engine"
 	"github.com/pescador95/memorydb/server/internal/health"
 	"github.com/pescador95/memorydb/server/internal/idempotency"
+	"github.com/pescador95/memorydb/server/internal/logging"
 	"github.com/pescador95/memorydb/server/internal/transport/tcp"
 	memorystorage "github.com/pescador95/memorydb/storage/go"
 )
@@ -30,7 +32,7 @@ type serveResult struct {
 // main inicia a aplicação MemoryDB.
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		os.Exit(1)
 	}
 }
 
@@ -53,10 +55,38 @@ func runWith(
 		signals ...os.Signal,
 	) (context.Context, context.CancelFunc),
 ) error {
+	return runWithOutput(loadConfig, listen, notifyContext, os.Stdout)
+}
+
+// runWithOutput permite injetar a saída do logger para testes.
+func runWithOutput(
+	loadConfig func() (serverconfig.Config, error),
+	listen func(network, address string) (net.Listener, error),
+	notifyContext func(
+		parent context.Context,
+		signals ...os.Signal,
+	) (context.Context, context.CancelFunc),
+	output io.Writer,
+) (runErr error) {
+	// Logger de fallback para falhas ocorridas antes de carregar a configuração.
+	logger := logging.NewJSONLogger(output, slog.LevelInfo)
+
+	defer func() {
+		if runErr != nil {
+			logger.Error(
+				"MemoryDB startup or runtime failed",
+				"error", runErr,
+			)
+		}
+	}()
+
 	config, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
+
+	// A partir daqui, os registros respeitam MEMORYDB_LOG_LEVEL.
+	logger = logging.NewJSONLogger(output, config.LogLevel)
 
 	if err := config.Resources.Validate(); err != nil {
 		return fmt.Errorf("validate resource configuration: %w", err)
@@ -65,6 +95,22 @@ func runWith(
 	if err := validateProtocolFrameLimits(config.Resources); err != nil {
 		return fmt.Errorf("validate protocol frame limits: %w", err)
 	}
+
+	logger.Info(
+		"Resource configuration loaded",
+		"resource_profile", config.Resources.Profile,
+		"process_memory_budget_bytes", config.Resources.ProcessMemoryBudget,
+		"cpu_capacity_millicores", config.Resources.CPUCapacity,
+		"storage_max_entries", config.Resources.Storage.MaxEntries,
+		"storage_memory_budget_bytes", config.Resources.Storage.MemoryBudget,
+		"idempotency_max_entries", config.Resources.Idempotency.MaxEntries,
+		"idempotency_memory_budget_bytes", config.Resources.Idempotency.MemoryBudget,
+		"max_connections", config.Resources.Network.MaxConnections,
+		"max_in_flight_requests", config.Resources.Network.MaxInFlightRequests,
+		"max_frame_payload_size_bytes", config.Resources.Network.MaxFramePayloadSize,
+		"processing_memory_budget_bytes", config.Resources.Processing.MemoryBudget,
+		"runtime_memory_budget_bytes", config.Resources.Runtime.MemoryBudget,
+	)
 
 	storage, err := memorystorage.NewWithConfig(memorystorage.Config{
 		MaxEntries:   config.Resources.Storage.MaxEntries,
@@ -131,6 +177,7 @@ func runWith(
 		handler,
 		tcp.ServerConfig{
 			MaxConnections: config.Resources.Network.MaxConnections,
+			Logger:         logger,
 		},
 	)
 	if err != nil {
@@ -179,17 +226,29 @@ func runWith(
 		}
 	}()
 
-	log.Printf("MemoryDB TCP listening on %s", tcpListener.Addr())
-	log.Printf("MemoryDB health HTTP listening on %s", healthListener.Addr())
+	logger.Info(
+		"MemoryDB servers started",
+		"tcp_address", tcpListener.Addr().String(),
+		"health_address", healthListener.Addr().String(),
+	)
 
 	select {
 	case result := <-serveResults:
 		serveErr := unexpectedServeError(result)
 
+		shutdownStarted := time.Now()
 		shutdownErr := shutdownServers(
 			tcpServer,
 			healthServer,
 			config.ShutdownTimeout,
+		)
+		shutdownDuration := time.Since(shutdownStarted)
+
+		logger.Info(
+			"Shutdown attempt finished after unexpected server termination",
+			"component", result.name,
+			"duration", shutdownDuration,
+			"shutdown_error", shutdownErr,
 		)
 
 		remainingErrors := collectServeErrors(serveResults, 1)
@@ -201,18 +260,26 @@ func runWith(
 		)
 
 	case <-ctx.Done():
-		log.Println("Shutdown signal received")
+		logger.Info(
+			"Shutdown requested",
+			"reason", "context_cancelled",
+		)
 
+		shutdownStarted := time.Now()
 		shutdownErr := shutdownServers(
 			tcpServer,
 			healthServer,
 			config.ShutdownTimeout,
 		)
+		shutdownDuration := time.Since(shutdownStarted)
 
 		serveErrors := collectServeErrors(serveResults, 2)
 
 		if shutdownErr == nil && len(serveErrors) == 0 {
-			log.Println("MemoryDB stopped")
+			logger.Info(
+				"MemoryDB stopped",
+				"duration", shutdownDuration,
+			)
 			return nil
 		}
 

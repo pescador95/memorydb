@@ -14,10 +14,11 @@ As descrições refletem a implementação conhecida do projeto. Funcionalidades
 |---|---|---|
 | Executável do servidor | `server/cmd/memorydb` | Compor as dependências e controlar a inicialização e o encerramento do servidor |
 | Configuração do servidor | `server/internal/config` | Carregar, validar e disponibilizar as configurações operacionais do servidor |
+| Logging operacional | `server/internal/logging` | Interpretar níveis e construir logger JSON baseado em `log/slog` |
 | Configuração compartilhada | `shared/config` | Centralizar nomes de variáveis de ambiente e valores padrão compartilhados |
 | Dimensionamento de recursos | `server/resources` | Detectar recursos, calcular perfis, aplicar overrides e validar limites por componente |
-| Server TCP | `server/internal/transport/tcp/server.go` | Aceitar conexões e controlar seu ciclo de vida |
-| Handler TCP | `server/internal/transport/tcp/handler.go` | Processar solicitações de uma conexão e coordenar a execução dos comandos |
+| Server TCP | `server/internal/transport/tcp/server.go` | Aceitar conexões, controlar o ciclo de vida e registrar falhas classificadas pelo Handler |
+| Handler TCP | `server/internal/transport/tcp/handler.go` e `handler_error.go` | Processar solicitações, coordenar comandos e classificar falhas sem acoplamento ao logger |
 | Codec | `server/internal/codec/codec.go` | Definir as operações de serialização e desserialização |
 | Codec Protobuf | `server/internal/codec/protobuf/codec.go` | Converter mensagens internas e mensagens Protobuf |
 | Modelo interno | `server/internal/protocol/message.go` | Representar comandos, solicitações, resultados e respostas |
@@ -54,17 +55,17 @@ O Storage possui seu próprio `go.mod` e pode ser reutilizado como biblioteca Go
 
 O ponto de entrada chama `run()`. A função `run`:
 
-1. Carrega e valida as configurações operacionais e a configuração de recursos detectados/calculados.
-2. Cria um listener TCP usando o endereço configurado.
-3. Instancia o codec Protobuf.
-4. Instancia o Storage.
-5. Instancia o Engine, injetando a implementação de Storage.
-6. Cria uma instância compartilhada do Executor de idempotência com os parâmetros configurados.
-7. Cria o Handler, injetando Engine, Codec e Executor.
-8. Cria o servidor TCP.
-9. Inicia `Server.Serve()` em uma goroutine.
-10. Aguarda o encerramento do servidor ou um sinal do sistema operacional.
-11. Solicita o encerramento por meio de `Shutdown`, utilizando o timeout configurado.
+1. Cria um logger JSON de fallback em nível `INFO`, para permitir o registro de falhas anteriores ao carregamento da configuração.
+2. Carrega a configuração operacional e a configuração de recursos; em seguida, configura o logger com o nível de `MEMORYDB_LOG_LEVEL`.
+3. Valida os recursos calculados e os limites dos frames Protobuf.
+4. Registra o perfil, os orçamentos e os limites operacionais carregados.
+5. Instancia Storage, Executor de idempotência, codec Protobuf e Engine.
+6. Cria o Handler, injetando Engine, Codec, Executor e os limites de processamento.
+7. Cria os listeners TCP e HTTP de health e os respectivos servidores.
+8. Injeta o logger no servidor TCP por meio de `tcp.ServerConfig.Logger`.
+9. Registra o contexto de sinais para `SIGINT` e `SIGTERM` e inicia os dois métodos `Serve()` em goroutines.
+10. Aguarda o encerramento de um servidor ou um sinal do sistema operacional.
+11. Solicita o encerramento dos servidores utilizando o timeout configurado e registra o resultado.
 
 Sinais tratados:
 
@@ -83,12 +84,13 @@ As configurações específicas do servidor são carregadas por `server/internal
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Prazo da tentativa de encerramento gracioso antes do fechamento forçado das conexões restantes |
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de leitura de cada frame recebido pelo Handler |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de escrita de cada resposta enviada pelo Handler |
+| `MEMORYDB_LOG_LEVEL` | `INFO` | Nível mínimo dos logs: `DEBUG`, `INFO`, `WARN` ou `ERROR` |
 
 Os limites de conexões, idempotência, processamento e tamanho de frame agora fazem parte da configuração de recursos carregada por `server/resources`. Seus valores dependem do perfil selecionado e podem receber overrides por variáveis de ambiente. Consulte [Dimensionamento e detecção de recursos](./RECURSOS.md).
 
 Variáveis ausentes ou vazias utilizam os valores padrão. Valores explicitamente informados, mas inválidos, fazem o carregamento da configuração retornar erro e impedem a inicialização normal do servidor.
 
-As configurações de duração utilizam o formato aceito por `time.ParseDuration`. Os valores de duração e capacidade precisam ser positivos.
+As configurações de duração utilizam o formato aceito por `time.ParseDuration`. Os valores de duração e capacidade precisam ser positivos. `MEMORYDB_LOG_LEVEL` é interpretada sem diferenciar maiúsculas de minúsculas; valor fora dos quatro níveis aceitos impede o startup.
 
 A configuração `MEMORYDB_ADDR` é utilizada pelo listener do servidor. Ela não altera automaticamente o endereço configurado no cliente de demonstração.
 
@@ -103,7 +105,19 @@ A configuração `MEMORYDB_ADDR` é utilizada pelo listener do servidor. Ela nã
 - Os orçamentos lógicos de recursos não constituem um limite rígido de heap ou RSS. A parcela de runtime ainda não é aplicada por `GOMEMLIMIT`.
 - A capacidade de CPU detectada é usada no dimensionamento e na validação, mas não configura `GOMAXPROCS` nem um limite de CPU do sistema operacional.
 
-### 3.3 Pacote público de recursos
+### 3.3 Logging operacional
+
+**Localização:** `server/internal/logging/`, com integração no executável e no servidor TCP.
+
+O pacote `logging` disponibiliza `ParseLevel` e `NewJSONLogger`. A implementação utiliza `log/slog` da biblioteca padrão, serializa os eventos em JSON, escreve no destino injetado (stdout no executável) e inclui a origem do registro (`AddSource: true`). O nível padrão é `INFO`.
+
+O executável registra configuração de recursos, endereços dos servidores iniciados, solicitação e resultado do shutdown e falhas de startup/runtime. O logger é injetado no TCP Server por `tcp.ServerConfig.Logger`.
+
+O Handler retorna erros tipados internamente com categoria de severidade e operação. O Server registra erros classificados com a mensagem `TCP connection processing failed` e os atributos `operation` e `error`. O Handler não depende diretamente do logger. Erros de I/O de nível `DEBUG` decorrentes do shutdown são suprimidos para evitar ruído; `WARN` e `ERROR` continuam visíveis.
+
+Não há logging por comando (`GET`, `SET`, `DELETE` ou `PING`), nem registro de chaves, valores ou payloads. O componente não exporta telemetria e não implementa métricas ou tracing.
+
+### 3.4 Pacote público de recursos
 
 **Localização:** `server/resources/`
 
@@ -141,11 +155,14 @@ A construção com configuração explícita utiliza:
 
 `NewServerWithConfig(listener, handler, config)`
 
-A configuração é representada por:
+A configuração é representada por `ServerConfig`. O campo `Logger` é opcional; quando fornecido, permite que o Server registre erros classificados pelo Handler. A implementação do Handler não depende de `slog`.
 
 ```go
+import "log/slog"
+
 type ServerConfig struct {
     MaxConnections int
+    Logger         *slog.Logger
 }
 ```
 
@@ -157,7 +174,7 @@ Os construtores recebem:
 
 `NewServer` utiliza o valor padrão de `DefaultServerMaxConnections`, definido em `shared/config`.
 
-`NewServerWithConfig` permite configurar explicitamente `MaxConnections`, que representa o limite de conexões TCP simultâneas admitidas.
+`NewServerWithConfig` permite configurar explicitamente `MaxConnections`, que representa o limite de conexões TCP simultâneas admitidas, e `Logger`, que habilita o registro estruturado dos erros classificados pelo Handler. Quando `Logger` é `nil`, o Server não emite esses registros.
 
 Os construtores verificam se o listener e o Handler recebidos são `nil`. Essa verificação não detecta uma implementação de `net.Listener` que contenha um ponteiro tipado nulo.
 
@@ -1275,7 +1292,11 @@ Os testes estão distribuídos junto aos módulos e pacotes.
 | Executor de idempotência | `server/internal/idempotency/executor_test.go` | Concorrência, replay, conflitos, capacidade, expiração e resultados indeterminados |
 | Fingerprint | `server/internal/idempotency/fingerprint_test.go` | Determinismo, diferenciação de operações e parâmetros semânticos |
 | Handler | `server/internal/transport/tcp/handler_test.go` | Processamento de solicitações, integração com idempotência, replay, erros e timeouts de leitura e escrita |
-| Server TCP | `server/internal/transport/tcp/server_test.go` | Aceitação de clientes, limite de conexões, concorrência, encerramento gracioso e fechamento forçado |
+| Classificação de erros do Handler | `server/internal/transport/tcp/handler_error_test.go` | Categorias de severidade, preservação da causa e tratamento de erros nulos |
+| Logging do Server TCP | `server/internal/transport/tcp/server_logging_test.go` | Mapeamento de severidade, logger ausente, erros não classificados e supressão de DEBUG durante shutdown |
+| Server TCP | `server/internal/transport/tcp/server_test.go` e `server_shutdown_test.go` | Aceitação de clientes, limite de conexões, concorrência, encerramento gracioso e fechamento forçado |
+| Logging do executável | `server/cmd/memorydb/main_logging_test.go` | Registros JSON para falhas de configuração, término inesperado e falhas de shutdown |
+| Logger | `server/internal/logging/logger_test.go` | Parse de níveis, formato JSON, origem do registro e filtragem por severidade |
 | Integração | `server/internal/integration/server_test.go` | Comunicação entre driver e servidor |
 
 ### 16.1 Testes do Executor de idempotência
@@ -1364,7 +1385,7 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 
 | Ponto | Situação observada | Consequência |
 |---|---|---|
-| Erros do Handler | Retorno de `Handler.Handle` descartado pelo servidor | Falhas individuais não são propagadas nem registradas nesse ponto |
+| Erros do Handler | Erros classificados de `Handler.Handle` são registrados pelo Server | Falhas de conexão são observáveis em logs estruturados; não são propagadas como falha do loop de aceitação |
 | Shutdown | Fechamento forçado das conexões restantes quando o contexto expira | O método ainda aguarda a conclusão das goroutines dos handlers após fechar as conexões |
 | Storage | Implementação atual em memória, consumida pelo Engine por interface | A implementação pode ser substituída, mas os dados não são persistidos |
 | TTL | Campo existe no schema, mas TTL positivo é rejeitado | Não há expiração de entradas |
@@ -1372,7 +1393,7 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 | Capacidade | 100.000 registros no perfil `mid`, configurável por perfil/override | Novas operações podem ser rejeitadas quando a capacidade está esgotada |
 | Retenção | Padrão de 24 horas após a conclusão, configurável | Após a expiração, o identificador pode deixar de ser reconhecido |
 | Multiplexação | Driver serializa operações por conexão | Uma operação por vez em cada conexão |
-| Observabilidade | Não há registro estruturado de falhas de conexão no servidor | Diagnóstico operacional limitado |
+| Logging | Logs JSON com `slog`, níveis configuráveis e erros TCP classificados | Não há exportação externa, métricas ou tracing distribuído |
 | Timeouts de I/O | Read e write deadlines configuráveis no Handler | Operações de leitura e escrita possuem prazos individuais; não há timeout global de execução do comando |
 | Distribuição | Executor e Storage são locais à instância | Não há coordenação entre processos ou instâncias |
 | Limite de conexões | Limite configurável de conexões TCP simultâneas | Conexões excedentes são fechadas; não há controle de admissão baseado em carga ou consumo de recursos |
@@ -1386,7 +1407,7 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 |---|---|---|
 | Persistência | Storage e recuperação | Preservação de dados após reinicialização |
 | TTL | Schema, modelo interno, Engine e Storage | Expiração de entradas |
-| Observabilidade | Server, Handler e driver | Registro e diagnóstico de falhas |
+| Observabilidade | Server, Handler e driver | Evoluir logs operacionais para métricas, tracing e exportação/centralização |
 | Multiplexação | Protocolo, Handler e driver | Operações simultâneas na mesma conexão |
 | Segurança | Server, transporte e autenticação | Proteção da comunicação e do acesso |
 | Escalabilidade | Storage, protocolo e coordenação | Suporte a múltiplas instâncias e distribuição |

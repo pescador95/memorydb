@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ func setDefaultEnvironment(t *testing.T) {
 	t.Setenv(envReadTimeout, "")
 	t.Setenv(envWriteTimeout, "")
 	t.Setenv(envHealthAddress, "")
+	t.Setenv(envLogLevel, "")
 }
 
 func validResourceConfig() resources.ResourceConfig {
@@ -110,6 +113,10 @@ func TestLoadAppliesDefaultConfig(t *testing.T) {
 		)
 	}
 
+	if got.LogLevel != slog.LevelInfo {
+		t.Errorf("LogLevel = %v, want %v", got.LogLevel, slog.LevelInfo)
+	}
+
 	if got.Resources.ProcessMemoryBudget != expectedResources.ProcessMemoryBudget {
 		t.Errorf(
 			"Resources.ProcessMemoryBudget = %d, want %d",
@@ -159,6 +166,7 @@ func TestLoadUsesEnvironmentConfig(t *testing.T) {
 	t.Setenv(envShutdownTimeout, "15s")
 	t.Setenv(envReadTimeout, "45s")
 	t.Setenv(envWriteTimeout, "20s")
+	t.Setenv(envLogLevel, "DEBUG")
 
 	got, err := loadWithResourceConfig(resourceLoader(validResourceConfig()))
 	if err != nil {
@@ -187,6 +195,55 @@ func TestLoadUsesEnvironmentConfig(t *testing.T) {
 
 	if got.WriteTimeout != 20*time.Second {
 		t.Errorf("WriteTimeout = %v, want %v", got.WriteTimeout, 20*time.Second)
+	}
+
+	if got.LogLevel != slog.LevelDebug {
+		t.Errorf("LogLevel = %v, want %v", got.LogLevel, slog.LevelDebug)
+	}
+}
+
+func TestLoadAcceptsAllLogLevels(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  slog.Level
+	}{
+		{"debug", "DEBUG", slog.LevelDebug},
+		{"info", "INFO", slog.LevelInfo},
+		{"warn", "WARN", slog.LevelWarn},
+		{"error", "ERROR", slog.LevelError},
+		{"lowercase", "debug", slog.LevelDebug},
+		{"whitespace", " INFO ", slog.LevelInfo},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setDefaultEnvironment(t)
+			t.Setenv(envLogLevel, test.value)
+
+			got, err := loadWithResourceConfig(resourceLoader(validResourceConfig()))
+			if err != nil {
+				t.Fatalf("loadWithResourceConfig() error = %v", err)
+			}
+
+			if got.LogLevel != test.want {
+				t.Errorf("LogLevel = %v, want %v", got.LogLevel, test.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidLogLevel(t *testing.T) {
+	setDefaultEnvironment(t)
+	t.Setenv(envLogLevel, "TRACE")
+
+	_, err := loadWithResourceConfig(resourceLoader(validResourceConfig()))
+	if err == nil {
+		t.Fatal("loadWithResourceConfig() error = nil, want error")
+	}
+
+	if !strings.Contains(err.Error(), envLogLevel) {
+		t.Errorf("error = %v, want reference to %s", err, envLogLevel)
 	}
 }
 

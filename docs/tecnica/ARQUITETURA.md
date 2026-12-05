@@ -557,6 +557,7 @@ Os nomes e valores padrão compartilhados são definidos em `shared/config/defau
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de leitura TCP do Handler |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de escrita TCP do Handler |
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Tempo máximo aguardado pelo encerramento gracioso |
+| `MEMORYDB_LOG_LEVEL` | `INFO` | Severidade mínima dos logs (`DEBUG`, `INFO`, `WARN` ou `ERROR`) |
 
 O perfil padrão de recursos é `mid`. Limites como máximo de conexões, requisições em processamento, payload máximo, capacidade e orçamento de idempotência são determinados pelo perfil e podem ser sobrescritos por variáveis como `MEMORYDB_MAX_CONNECTIONS`, `MEMORYDB_MAX_IN_FLIGHT_REQUESTS`, `MEMORYDB_MAX_FRAME_PAYLOAD_SIZE`, `MEMORYDB_IDEMPOTENCY_MAX_ENTRIES` e `MEMORYDB_IDEMPOTENCY_RETENTION`.
 
@@ -564,22 +565,32 @@ As durações operacionais utilizam o formato aceito por `time.ParseDuration`. A
 
 A configuração do endereço é carregada como texto. A validação de sua utilização como endereço TCP ocorre quando o executável tenta criar o listener por meio de `net.Listen`.
 
-O ponto de entrada realiza a composição do servidor:
-
-1. carrega e valida as configurações operacionais e a configuração de recursos;
-2. instancia o Storage com os limites calculados;
-3. cria o Executor de idempotência com capacidade, orçamento e retenção configurados;
-4. instancia o codec Protobuf e o Engine, injetando Storage por meio da interface definida em `server/internal/engine/storage.go`;
-5. cria o Handler com Engine, Codec, Executor e limites de processamento;
-6. cria o listener TCP utilizando o endereço configurado;
-7. cria o servidor com o limite configurado de conexões simultâneas;
-8. registra o contexto de sinais para `SIGINT` e `SIGTERM`;
-9. inicia `Server.Serve()` em uma goroutine;
-10. ao receber sinal, solicita encerramento com o timeout configurado.
+O ponto de entrada cria inicialmente um logger JSON de fallback em nível `INFO`, carrega a configuração e então aplica o nível definido por `MEMORYDB_LOG_LEVEL`. Depois valida os recursos e os limites de frames, registra a configuração calculada e compõe Storage, Executor de idempotência, codec, Engine e Handler. Os listeners TCP e HTTP de health são criados e o logger é injetado no Server TCP. Por fim, os dois servidores são iniciados em goroutines e o executável aguarda um sinal (`SIGINT`/`SIGTERM`) ou término inesperado de um dos servidores para coordenar o shutdown.
 
 O Executor é criado uma única vez durante a composição do servidor e compartilhado pelos handlers das conexões atendidas pelo mesmo processo.
 
-### 8.1. Semântica do shutdown
+### 8.1. Logging operacional
+
+O executável configura um logger estruturado com `log/slog`, usando `slog.NewJSONHandler`, saída em stdout e inclusão da origem do registro (`AddSource`). O nível padrão é `INFO` e pode ser alterado por `MEMORYDB_LOG_LEVEL`, aceitando `DEBUG`, `INFO`, `WARN` e `ERROR` (sem distinção entre maiúsculas/minúsculas e com espaços externos ignorados). Um valor inválido impede o carregamento da configuração.
+
+Antes de a configuração ser carregada, um logger JSON de fallback em nível `INFO` permite registrar falhas de inicialização. Depois do carregamento, o logger passa a respeitar o nível configurado.
+
+Os eventos atualmente registrados pelo executável incluem:
+
+- configuração de recursos carregada, com perfil, orçamentos e limites calculados;
+- início dos servidores TCP e HTTP de health, com seus endereços efetivos;
+- solicitação de encerramento;
+- resultado da tentativa de shutdown após término inesperado de um servidor;
+- encerramento concluído, com duração;
+- falha de inicialização ou execução, registrada no nível `ERROR`.
+
+O servidor TCP recebe o mesmo logger por injeção em `ServerConfig`. O Handler classifica erros de processamento sem depender de `slog`; o Server converte as categorias em níveis de log e registra `operation` e `error`. Falhas de framing inválido ou payload acima do limite e erros de decodificação são `WARN`; falhas internas de configuração de I/O, leitura/escrita e limites de admissão são normalmente `DEBUG`; falhas de codificação de resposta e inconsistências internas são `ERROR`. Erros `DEBUG` de I/O causados pelo fechamento de conexões durante o shutdown são suprimidos; avisos e erros continuam sendo registrados.
+
+O logger não registra cada operação de negócio individualmente. Chaves, valores e payloads das requisições não são incluídos nos eventos descritos. O registro de erros de conexão é operacional e não representa métricas, tracing, correlação distribuída ou exportação para um backend externo.
+
+A implementação permanece desacoplada de fornecedores de observabilidade: utiliza somente a biblioteca padrão Go `log/slog` e escreve em stdout. A coleta/centralização dos logs e a instrumentação com métricas e traces permanecem evoluções futuras.
+
+### 8.2. Semântica do shutdown
 
 `Server.Shutdown(ctx)` inicia o encerramento do servidor, impede a admissão de novas conexões, fecha o listener TCP e aguarda a conclusão das conexões ativas.
 
@@ -596,7 +607,7 @@ O encerramento forçado não representa cancelamento genérico de qualquer opera
 
 O timeout de shutdown é configurado por `MEMORYDB_SHUTDOWN_TIMEOUT`, cujo valor padrão é `10s`.
 
-### 8.2. Limite de conexões simultâneas
+### 8.3. Limite de conexões simultâneas
 
 O servidor mantém o controle das conexões TCP ativas e admite no máximo a quantidade configurada em `MEMORYDB_MAX_CONNECTIONS`.
 
@@ -606,7 +617,7 @@ Quando o limite é atingido, novas conexões não são admitidas para processame
 
 O limite não representa um teto de memória do processo. Cada conexão e seus recursos associados continuam contribuindo para o consumo total de memória.
 
-### 8.3. Timeouts de leitura e escrita
+### 8.4. Timeouts de leitura e escrita
 
 O Handler aplica deadlines de leitura e escrita às operações TCP.
 
@@ -631,7 +642,7 @@ A configuração é distribuída no ponto de composição:
 - Storage recebe `MaxEntries`, `MemoryBudget`, `MaxKeySize` e `MaxValueSize`;
 - Executor recebe `MaxEntries`, `MemoryBudget` e `Retention`;
 - Handler recebe `MaxInFlightRequests`, `MaxFramePayloadSize` e `Processing.MemoryBudget`;
-- Server TCP recebe `MaxConnections`.
+- Server TCP recebe `MaxConnections` e o logger operacional opcional por `ServerConfig.Logger`.
 
 O pacote de recursos é desacoplado dos componentes. Ele não introduz detecção de cgroups ou hardware nas camadas de armazenamento e processamento.
 
@@ -672,7 +683,8 @@ Consulte [Dimensionamento e detecção de recursos](./RECURSOS.md) para os prese
 | Timeouts de leitura e escrita TCP no servidor | Implementados e configuráveis; padrões de 30s e 10s, respectivamente |
 | Shutdown gracioso e forçado | Implementado; aguarda conexões ativas e força o fechamento quando o prazo expira |
 | Limite global de memória | Não implementado |
-| Observabilidade estruturada por conexão | Não implementada no fluxo atual |
+| Logging operacional estruturado | Implementado com `log/slog`, JSON em stdout e classificação de falhas TCP; sem métricas, tracing ou exportação externa |
+| Métricas e tracing distribuído | Não implementados |
 
 ### 10.1 Idempotência e deduplicação
 

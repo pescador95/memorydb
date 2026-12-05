@@ -143,12 +143,20 @@ func NewHandlerWithConfig(
 // Handle processa solicitações enquanto a conexão permanecer aberta.
 func (h *Handler) Handle(conn net.Conn) error {
 	if conn == nil {
-		return fmt.Errorf("connection cannot be nil")
+		return newHandlerError(
+			handlerErrorError,
+			"validate connection",
+			fmt.Errorf("connection cannot be nil"),
+		)
 	}
 
 	connection, err := transporttcp.NewConnection(conn)
 	if err != nil {
-		return fmt.Errorf("create connection: %w", err)
+		return newHandlerError(
+			handlerErrorError,
+			"create connection",
+			err,
+		)
 	}
 	defer connection.Close()
 
@@ -158,7 +166,11 @@ func (h *Handler) Handle(conn net.Conn) error {
 				return nil
 			}
 
-			return fmt.Errorf("set read deadline: %w", err)
+			return newHandlerError(
+				handlerErrorDebug,
+				"set read deadline",
+				err,
+			)
 		}
 
 		payload, release, err := connection.ReadFrameWithReservation(
@@ -170,9 +182,30 @@ func (h *Handler) Handle(conn net.Conn) error {
 				return nil
 			}
 
-			return fmt.Errorf("read request frame: %w", err)
-		}
+			category := handlerErrorDebug
 
+			switch {
+			case errors.Is(err, transporttcp.ErrInvalidFrameSize),
+				errors.Is(err, transporttcp.ErrFrameTooLarge):
+				category = handlerErrorWarn
+
+			case errors.Is(err, transporttcp.ErrInvalidMaximumFrameSize):
+				category = handlerErrorError
+
+			case errors.Is(err, ErrMaxInFlightRequestsReached),
+				errors.Is(err, ErrProcessingMemoryBudgetReached):
+				category = handlerErrorDebug
+
+			case errors.Is(err, io.ErrUnexpectedEOF):
+				category = handlerErrorDebug
+			}
+
+			return newHandlerError(
+				category,
+				"read request frame",
+				err,
+			)
+		}
 		if err := h.processFrame(conn, connection, payload, release); err != nil {
 			return err
 		}
@@ -229,31 +262,51 @@ func (h *Handler) processFrame(
 
 	request, err := h.codec.DecodeRequest(payload)
 	if err != nil {
-		return fmt.Errorf("decode request: %w", err)
+		return newHandlerError(
+			handlerErrorWarn,
+			"decode request",
+			err,
+		)
 	}
 
 	response := h.executeRequest(request)
 
 	responsePayload, err := h.codec.EncodeResponse(response)
 	if err != nil {
-		return fmt.Errorf("encode response: %w", err)
+		return newHandlerError(
+			handlerErrorError,
+			"encode response",
+			err,
+		)
 	}
 
 	if uint64(len(responsePayload)) > uint64(h.maxFramePayloadSize) {
-		return fmt.Errorf(
-			"%w: encoded size %d, configured maximum %d",
-			ErrResponseFrameTooLarge,
-			len(responsePayload),
-			h.maxFramePayloadSize,
+		return newHandlerError(
+			handlerErrorError,
+			"validate response frame",
+			fmt.Errorf(
+				"%w: encoded size %d, configured maximum %d",
+				ErrResponseFrameTooLarge,
+				len(responsePayload),
+				h.maxFramePayloadSize,
+			),
 		)
 	}
 
 	if err := conn.SetWriteDeadline(time.Now().Add(h.writeTimeout)); err != nil {
-		return fmt.Errorf("set write deadline: %w", err)
+		return newHandlerError(
+			handlerErrorDebug,
+			"set write deadline",
+			err,
+		)
 	}
 
 	if err := connection.WriteFrame(responsePayload); err != nil {
-		return fmt.Errorf("write response frame: %w", err)
+		return newHandlerError(
+			handlerErrorDebug,
+			"write response frame",
+			err,
+		)
 	}
 
 	return nil

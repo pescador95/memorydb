@@ -38,6 +38,9 @@ A implementação atual contempla:
 - Dimensionamento de recursos por perfis `low`, `mid`, `high`, `auto` e `custom`.
 - Detecção de CPU e memória disponíveis no Linux (incluindo limites de cgroups v1/v2) e no Windows (recursos do host).
 - Limites lógicos configuráveis para Storage, idempotência, processamento, conexões, requisições em processamento e tamanho de frame.
+- Logging operacional estruturado em JSON, com `log/slog`, níveis configuráveis e saída em stdout.
+- Registro de eventos de inicialização, configuração de recursos, falhas de execução e encerramento.
+- Classificação e registro de falhas de processamento de conexões TCP por severidade.
 
 ### Limitações importantes
 
@@ -54,7 +57,7 @@ A implementação atual não possui:
 - Persistência dos registros de idempotência.
 - Replicação ou compartilhamento de registros de idempotência entre instâncias.
 - Garantia de execução exatamente uma vez.
-- Observabilidade integrada por métricas, tracing ou monitoramento.
+- Métricas, tracing distribuído, exportação OTLP e centralização integrada de telemetria.
 - Limite rígido de memória do processo aplicado pelo runtime ou pelo sistema operacional.
 
 O campo `ttl_ms` existe no contrato Protobuf, mas valores positivos são rejeitados como funcionalidade não suportada.
@@ -70,6 +73,8 @@ O `request_id` permite correlacionar solicitações e respostas, mas não substi
 O limite de conexões controla quantas conexões TCP simultâneas o servidor admite. Ele não limita diretamente a quantidade de operações por conexão e não representa suporte a multiplexação.
 
 Os timeouts de leitura e escrita são aplicados às respectivas operações de I/O TCP. Eles não representam um prazo global de execução de uma operação de negócio.
+
+O servidor já produz logs operacionais estruturados em JSON por stdout. Essa funcionalidade não equivale a uma stack de observabilidade: não há atualmente métricas, tracing distribuído, exportação OTLP, integração com Prometheus/Loki/Tempo ou dashboards Grafana. Consulte o [manual](./usuario/MANUAL.md) para configurar `MEMORYDB_LOG_LEVEL`.
 
 O encerramento forçado fecha as conexões TCP ativas para interromper operações de I/O pendentes. Isso não constitui um mecanismo genérico de cancelamento de qualquer operação interna do servidor.
 

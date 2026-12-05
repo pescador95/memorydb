@@ -22,6 +22,7 @@ A implementação atual oferece:
 - Idempotência server-side para SET e DELETE, por meio de `OperationID`.
 - Deduplicação de operações e reprodução de respostas enquanto os registros estão retidos.
 - Tratamento de erros de aplicação, falhas de comunicação e resultados indeterminados.
+- Logs operacionais estruturados em JSON, enviados para stdout, com nível configurável.
 
 O armazenamento e os registros de idempotência são exclusivamente em memória. Os dados e o histórico de operações são perdidos quando o processo do servidor termina ou é reiniciado.
 
@@ -95,8 +96,30 @@ O servidor carrega a configuração de recursos durante o startup. O perfil padr
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Prazo para encerramento do servidor |
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de cada operação de leitura TCP |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de cada operação de escrita TCP |
+| `MEMORYDB_LOG_LEVEL` | `INFO` | Severidade mínima dos logs: `DEBUG`, `INFO`, `WARN` ou `ERROR` |
 
 Os timeouts de leitura e escrita são aplicados individualmente às operações de I/O. Eles não representam um prazo global para toda a conexão ou execução do comando. O limite de requisições em processamento é compartilhado pelo Handler entre as conexões do servidor, não sendo um limite independente por conexão.
+
+#### Logging operacional
+
+O servidor escreve logs estruturados em JSON no stdout. O nível padrão é `INFO`; configure `MEMORYDB_LOG_LEVEL` com `DEBUG`, `INFO`, `WARN` ou `ERROR`. A variável aceita letras maiúsculas ou minúsculas e espaços externos. Um valor inválido impede a inicialização.
+
+Exemplo Linux:
+
+```bash
+MEMORYDB_LOG_LEVEL=DEBUG go run ./cmd/memorydb
+```
+
+Exemplo PowerShell:
+
+```powershell
+$env:MEMORYDB_LOG_LEVEL = "DEBUG"
+go run ./cmd/memorydb
+```
+
+Os eventos incluem configuração de recursos, inicialização dos listeners, solicitação e conclusão do shutdown, falhas de inicialização/execução e erros classificados no processamento das conexões TCP. O nível `DEBUG` pode gerar mais eventos de falhas de I/O e limites de admissão. Durante o shutdown, erros de I/O classificados como `DEBUG` são suprimidos para evitar ruído; eventos `WARN` e `ERROR` permanecem registrados.
+
+Os logs não incluem valores de chaves, valores armazenados ou payloads das requisições. O MemoryDB não registra individualmente cada comando. A saída é local em stdout: a coleta, rotação, retenção e envio a um backend devem ser providenciados pelo ambiente de execução. Não há integração nativa nesta etapa com Prometheus, Loki, Tempo, Grafana, OpenTelemetry Collector ou OTLP.
 
 #### Perfil e limites de recursos
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"sync"
 
@@ -34,6 +35,7 @@ const (
 type Server struct {
 	listener net.Listener
 	handler  *Handler
+	logger   *slog.Logger
 
 	mu              sync.Mutex
 	state           ServerState
@@ -50,6 +52,7 @@ type Server struct {
 // ServerConfig define os limites operacionais do servidor TCP.
 type ServerConfig struct {
 	MaxConnections int
+	Logger         *slog.Logger
 }
 
 func NewServer(listener net.Listener, handler *Handler) (*Server, error) {
@@ -78,6 +81,7 @@ func NewServerWithConfig(
 	return &Server{
 		listener:        listener,
 		handler:         handler,
+		logger:          config.Logger,
 		state:           ServerStateStarting,
 		maxConnections:  config.MaxConnections,
 		activeConns:     make(map[net.Conn]struct{}),
@@ -85,7 +89,7 @@ func NewServerWithConfig(
 	}, nil
 }
 
-// State retorna o estado atual do ciclo de vida do servidor.
+// State retorna o estado atual do ciclo de vida do servidor TCP.
 func (s *Server) State() ServerState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -108,6 +112,51 @@ func (s *Server) updateStoppedLocked() {
 		s.state != ServerStateFailed {
 		s.state = ServerStateStopped
 	}
+}
+
+// logConnectionError registra erros classificados pelo Handler.
+func (s *Server) logConnectionError(err error) {
+	if s.logger == nil || err == nil {
+		return
+	}
+
+	handlerErr, ok := asHandlerError(err)
+	if !ok {
+		return
+	}
+
+	var level slog.Level
+
+	switch handlerErr.category {
+	case handlerErrorDebug:
+		level = slog.LevelDebug
+	case handlerErrorWarn:
+		level = slog.LevelWarn
+	case handlerErrorError:
+		level = slog.LevelError
+	default:
+		level = slog.LevelError
+	}
+
+	// Evita ruído de erros de I/O causados pelo fechamento das conexões
+	// durante o shutdown. WARN e ERROR continuam sendo registrados.
+	if level == slog.LevelDebug {
+		s.mu.Lock()
+		shuttingDown := s.shuttingDown
+		s.mu.Unlock()
+
+		if shuttingDown {
+			return
+		}
+	}
+
+	s.logger.Log(
+		context.Background(),
+		level,
+		"TCP connection processing failed",
+		"operation", handlerErr.operation,
+		"error", handlerErr.err,
+	)
 }
 
 // Serve aceita conexões e inicia uma goroutine para cada cliente.
@@ -197,7 +246,8 @@ func (s *Server) Serve() (serveErr error) {
 				s.connections.Done()
 			}()
 
-			_ = s.handler.Handle(conn)
+			err := s.handler.Handle(conn)
+			s.logConnectionError(err)
 		}(conn)
 	}
 }

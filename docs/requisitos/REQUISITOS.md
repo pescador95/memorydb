@@ -816,7 +816,7 @@ Esta seção registra características observáveis da implementação atual. It
 | NFR-006 | Comunicação deve oferecer criptografia TLS. | Não implementado | `server/cmd/memorydb/main.go` |
 | NFR-007 | O servidor deve impor timeouts de leitura/escrita e limites de conexões, requisições em processamento e payload de frame. | Implementado e testado | `server/internal/transport/tcp/handler.go`, `handler_resource_test.go`, `server.go`, `server_test.go` |
 | NFR-008 | O projeto deve possuir metas mensuráveis de latência e throughput. | Não identificado | Não foram identificadas metas ou benchmarks de performance |
-| NFR-009 | Falhas de processamento de conexões devem ser observáveis em logs. | Não implementado | `server/internal/transport/tcp/server.go` |
+| NFR-009 | Falhas de processamento de conexões devem ser observáveis em logs estruturados, com severidade e sem expor dados de negócio. | Implementado em 05/12/2026 | `server/internal/transport/tcp/handler.go`, `handler_error.go`, `server.go`, `server/internal/logging/logger.go` |
 | NFR-010 | Execução de comandos, storage, protocolo, codec e transporte devem possuir responsabilidades separadas. | Implementado | Pacotes internos do módulo `server` e módulo independente `storage/go` |
 | NFR-011 | O transporte TCP deve ser reutilizável sem dependência direta do Protobuf. | Implementado | `transport/tcp/go`, `drivers/go`, handler do servidor |
 | NFR-012 | Aplicações Go devem consumir o serviço por meio de uma API cliente. | Implementado e testado | `drivers/go/client.go`, `drivers/go/client_test.go` |
@@ -866,18 +866,21 @@ Os valores podem ser ajustados por variáveis de ambiente:
 | `MEMORYDB_MAX_FRAME_PAYLOAD_SIZE` | Payload máximo do frame | Depende do perfil; 256 KiB em `mid` |
 | `MEMORYDB_RESOURCE_PROFILE` | Perfil de dimensionamento | `mid` |
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | Prazo para encerramento do servidor | 10 segundos |
+| `MEMORYDB_LOG_LEVEL` | Severidade mínima dos logs | `INFO` |
 
 Os timeouts são aplicados individualmente às operações de leitura e escrita, não como um prazo global para toda a vida da conexão.
 
 O limite de conexões representa conexões TCP simultâneas admitidas, não quantidade de requisições ou operações por conexão. Conexões excedentes são fechadas sem serem admitidas para processamento.
 
-Essas proteções não substituem mecanismos ainda não implementados, como timeout de inatividade, autenticação, TLS e observabilidade estruturada de erros.
+Essas proteções não substituem mecanismos ainda não implementados, como timeout de inatividade, autenticação, TLS e instrumentação de métricas e tracing. O registro estruturado de erros de conexão está implementado conforme NFR-009.
 
-**NFR-009 — Observabilidade**
+**NFR-009 — Logging operacional de falhas**
 
-A goroutine criada por `Server.Serve()` descarta o erro retornado por `Handler.Handle`. Portanto, falhas individuais de conexão não são registradas de forma estruturada nesse ponto.
+O servidor deve registrar falhas classificadas durante o processamento das conexões TCP sem propagar erros individuais do Handler como falha do loop de aceitação. O registro deve preservar a operação e o erro original, utilizar severidades adequadas e evitar dados de negócio, como chaves, valores e payloads.
 
-O isolamento dessas falhas impede que um erro individual do handler seja propagado como falha do loop de aceitação, mas a ausência de registro dificulta diagnóstico e monitoramento.
+**Status: implementado.** O Handler classifica falhas sem depender de uma implementação de logging. O Server registra os erros classificados por meio de um logger injetado, utilizando níveis `DEBUG`, `WARN` e `ERROR`. Falhas de I/O de nível `DEBUG` provocadas pelo fechamento de conexões durante o shutdown são suprimidas; avisos e erros continuam registrados. O logger utiliza `log/slog`, formato JSON e stdout no executável.
+
+O requisito cobre logging operacional, não instrumentação completa de observabilidade. Métricas, tracing distribuído, exportação OTLP, coleta centralizada e dashboards permanecem fora do escopo implementado.
 
 **NFR-018 e NFR-019 — Dimensionamento e contabilização de recursos**
 
@@ -1060,13 +1063,15 @@ Entretanto, ainda não existe timeout específico de inatividade de uma conexão
 
 **Referências:** `server/internal/config/config.go`, `server/internal/transport/tcp/handler.go`, `server/internal/transport/tcp/server.go`, `shared/config/defaults.go`.
 
-### GAP-007 — Observabilidade de erros de conexão incompleta
+### GAP-007 — Registro estruturado de erros de conexão (resolvido)
 
-O servidor executa `Handler.Handle` em goroutines, mas descarta o erro retornado pelo handler.
+**Status: resolvido em 05/12/2026.**
 
-**Impacto:** falhas de processamento de conexões não são registradas de maneira estruturada pelo servidor.
+O servidor agora recebe o erro retornado por `Handler.Handle`, reconhece a classificação produzida pelo Handler e registra a falha em JSON com os atributos `operation` e `error`. Os níveis são mapeados para `DEBUG`, `WARN` e `ERROR`; erros `DEBUG` de I/O causados pelo shutdown são suprimidos.
 
-**Referência:** `server/internal/transport/tcp/server.go`.
+A resolução cobre o diagnóstico operacional de falhas por conexão. Não implementa métricas, tracing distribuído nem exportação para serviços externos.
+
+**Referências:** `server/internal/transport/tcp/handler.go`, `handler_error.go`, `server.go`, `server/internal/logging/logger.go` e `server/cmd/memorydb/main.go`.
 
 ### GAP-008 — Multiplexação de requisições não implementada
 

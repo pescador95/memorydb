@@ -220,3 +220,35 @@ bash scripts/test/kubernetes.sh all
 ## 7. Relação com os testes Go
 
 Os testes Go unitários, de integração e de concorrência continuam sendo a principal validação determinística dos componentes internos. Os scripts Kubernetes verificam o comportamento integrado da aplicação no ambiente de execução e não substituem os testes de pacote, `-race`, `go vet` ou cobertura.
+
+
+## 8. Validação da implementação de logging
+
+Em 05/12/2026, a pipeline local completa foi executada após a implementação do logging operacional estruturado.
+
+O comando utilizado na raiz do workspace foi:
+
+```bash
+bash scripts/test/local.sh
+```
+
+Todas as etapas foram concluídas com sucesso:
+
+- `format`: todos os arquivos Go estavam formatados;
+- `vet`: análise estática dos sete módulos;
+- `unit`: testes unitários de todos os módulos;
+- `race`: testes com detector de condições de corrida de todos os módulos;
+- `build`: compilação de todos os módulos;
+- `coverage`: geração dos relatórios de cobertura;
+- `uncovered`: análise dos blocos de código não cobertos.
+
+Resultados relevantes para o logging:
+
+| Pacote | Cobertura de instruções |
+|---|---:|
+| `server/internal/logging` | 100,0% |
+| Módulo `server` | 92,6% |
+
+A cobertura de 100% refere-se ao pacote de criação e interpretação do logger, não à cobertura integral de todos os fluxos operacionais. O módulo `server` não possui arquivos sem cobertura na análise por arquivo, embora existam blocos parcialmente cobertos.
+
+A execução também passou pelos testes com `-race` de `server/cmd/memorydb` e `server/internal/transport/tcp`. O resultado comprova a validação local da implementação na data indicada; não substitui a execução da pipeline após alterações futuras.
