@@ -625,51 +625,7 @@ A documentação deve continuar refletindo o comportamento efetivamente implemen
 
 Novas decisões arquiteturais e mudanças de contrato deverão continuar sendo documentadas conforme o projeto evoluir. Essa manutenção contínua não representa uma pendência da consolidação documental concluída nesta fase.
 
-### Fase 10 — Driver Java
-
-**Status: planejada**
-
-- [ ] Definir a estrutura do módulo Java.
-- [ ] Gerar as classes Java a partir do contrato Protobuf.
-- [ ] Implementar conexão TCP.
-- [ ] Implementar framing compatível com o driver Go.
-- [ ] Implementar serialização e desserialização Protobuf.
-- [ ] Implementar `PING`, `SET`, `GET` e `DELETE`.
-- [ ] Implementar tratamento de erros.
-- [ ] Definir o gerenciamento de conexões e operações concorrentes.
-- [ ] Avaliar suporte a cancelamento e deadlines.
-- [ ] Definir como representar resultados indeterminados.
-- [ ] Criar testes unitários.
-- [ ] Criar testes de integração com o servidor Go.
-- [ ] Validar interoperabilidade entre os drivers Go e Java.
-
-O driver Java deverá implementar o mesmo contrato de comunicação, sem depender de detalhes internos da implementação Go.
-
-O tratamento de resultados indeterminados deverá preservar a mesma semântica do driver Go: quando não for possível confirmar a execução de uma operação, o consumidor deverá receber uma indicação explícita, sem retry automático implícito.
-
-O driver deverá permitir que a aplicação consumidora forneça e reutilize o mesmo `OperationID` nas tentativas de uma mesma operação lógica.
-
-### Fase 11 — TTL (Time To Live)
-
-**Status: planejada**
-
-- [ ] Definir formalmente a semântica do TTL.
-- [ ] Definir o comportamento para TTL igual a zero.
-- [ ] Definir o comportamento para chaves expiradas.
-- [ ] Armazenar metadados de expiração nas entradas.
-- [ ] Implementar expiração durante operações de leitura.
-- [ ] Avaliar mecanismo de limpeza periódica.
-- [ ] Garantir segurança em operações concorrentes.
-- [ ] Implementar testes de expiração.
-- [ ] Expor TTL nos drivers.
-
-A implementação deverá considerar precisão, custo de limpeza e impacto sobre a concorrência do Storage.
-
-A semântica do TTL deverá ser compatível com o contrato Protobuf existente, evitando alterações desnecessárias no formato de comunicação.
-
-A integração do TTL com idempotência também deverá preservar o fingerprint semântico das operações SET, considerando o valor de `ttl_ms`.
-
-### Fase 12 — Robustez, confiabilidade e experiência de utilização
+### Fase 10 — Robustez, confiabilidade e experiência de utilização
 
 **Status: parcialmente concluída**
 
@@ -679,7 +635,7 @@ A implementação inicial de idempotência foi concluída. Parte da robustez ope
 
 O logging operacional estruturado foi implementado em 05/12/2026. Permanecem pendentes a instrumentação de métricas e tracing, a exportação/centralização da telemetria, melhorias operacionais adicionais, experiência de utilização e evoluções de confiabilidade que dependem de decisões futuras.
 
-#### 12.1. Robustez operacional
+#### 10.1. Robustez operacional
 
 **Status: parcialmente concluída**
 
@@ -740,7 +696,7 @@ O logging operacional utiliza a biblioteca padrão `log/slog`, produz JSON em st
 
 A evolução operacional deverá priorizar previsibilidade, controle de recursos e capacidade de diagnosticar falhas sem introduzir complexidade desnecessária no núcleo do banco.
 
-#### 12.1.1. Dimensionamento e detecção de recursos
+#### 10.1.1. Dimensionamento e detecção de recursos
 
 **Status: implementação concluída; validação integral Linux registrada em 27/11/2026.**
 
@@ -775,7 +731,7 @@ A configuração é calculada uma vez no startup. Não há redimensionamento din
 
 A documentação detalhada está em `docs/tecnica/RECURSOS.md`.
 
-#### 12.2. Confiabilidade e idempotência
+#### 10.2. Confiabilidade e idempotência
 
 **Status: implementação inicial concluída em 22/11/2026.**
 
@@ -844,11 +800,11 @@ O mecanismo também não oferece recuperação de resultados por consulta indepe
 
 A implementação inicial de idempotência está concluída para o servidor e o driver Go. A persistência dos registros, a recuperação após reinicializações e o suporte equivalente no driver Java permanecem fora do escopo desta entrega.
 
-#### 12.3. Observabilidade
+#### 10.3. Observabilidade
 
 **Status: parcialmente concluída — logging operacional implementado; métricas e tracing planejados.**
 
-##### 12.3.1. Logging operacional
+##### 10.3.1. Logging operacional
 
 **Status: concluído em 05/12/2026.**
 
@@ -866,7 +822,7 @@ A implementação mantém o Handler independente de `log/slog`: ele retorna erro
 
 A validação local completa foi executada em 05/12/2026 por `bash scripts/test/local.sh`, com as etapas `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered` concluídas. O pacote `server/internal/logging` apresentou 100% de cobertura; o módulo `server`, 92,6%.
 
-##### 12.3.2. Métricas e tracing
+##### 10.3.2. Métricas e tracing
 
 **Status: planejados; não implementados.**
 
@@ -882,7 +838,7 @@ A validação local completa foi executada em 05/12/2026 por `bash scripts/test/
 - [ ] Avaliar exportação OTLP por OpenTelemetry Collector.
 - [ ] Criar dashboards e alertas operacionais no Grafana.
 
-##### 12.3.3. Coleta e centralização de logs
+##### 10.3.3. Coleta e centralização de logs
 
 **Status: planejadas; não implementadas.**
 
@@ -894,52 +850,175 @@ A stack futura poderá reutilizar conceitos e ferramentas já empregados no Agen
 
 A instrumentação deverá respeitar o desacoplamento arquitetural. O núcleo da Engine e o Storage não deverão depender diretamente de ferramentas específicas de monitoramento.
 
-#### 12.4. Experiência de utilização
+#### 10.4. Experiência de utilização
 
 **Status: planejada**
 
 - [ ] Melhorar a API pública dos drivers conforme novos requisitos.
 - [ ] Avaliar estratégia de reconexão do cliente.
 - [ ] Criar exemplos de utilização.
-- [ ] Criar ferramenta CLI para interação com o servidor.
 - [ ] Documentar configurações e cenários operacionais.
 
 A fase deverá priorizar robustez operacional e previsibilidade.
+
+A implementação da CLI oficial foi separada na Fase 12 para manter um escopo próprio, com requisitos de interação humana, automação, autenticação e segurança.
 
 O suporte a contextos, deadlines, serialização de operações concorrentes, gerenciamento de estados e identificação de resultados indeterminados já faz parte do driver Go e não constitui uma pendência de implementação básica.
 
 A reconexão automática, caso seja considerada futuramente, deverá respeitar os estados internos do cliente, os resultados indeterminados e o contrato de idempotência. Não deverá introduzir retries automáticos sem garantias explícitas.
 
-### Fase 13 — Segurança
+### Fase 11 — Segurança
+
+**Status: planejada — decisões arquiteturais iniciais definidas; especificação formal e implementação pendentes.**
+
+A segurança deverá atender tanto aplicações backend quanto usuários humanos que se conectem manualmente por meio da CLI oficial. A implementação deverá ser obrigatória no caminho normal de execução, sem fallback implícito para conexões sem criptografia ou autenticação.
+
+#### 11.1. Segurança do transporte
+
+- [ ] Tornar TLS 1.3 obrigatório para conexões de clientes.
+- [ ] Configurar certificado e chave privada próprios para a identidade TLS do servidor.
+- [ ] Definir como clientes validam a cadeia de confiança e a identidade do servidor.
+- [ ] Definir configuração de CA/certificados para ambientes de desenvolvimento e produção.
+- [ ] Rejeitar conexões em texto claro; não oferecer fallback sem TLS.
+- [ ] Testar certificados inválidos, expirados, não confiáveis e incompatibilidade de protocolo.
+
+TLS será responsável pela confidencialidade e integridade do tráfego e pela autenticação do servidor. O certificado TLS do servidor não será reutilizado como credencial de identidade de clientes.
+
+#### 11.2. Autenticação de clientes com Ed25519 / OpenSSH
+
+- [ ] Utilizar chaves Ed25519 de identidade de cliente, aceitando chaves públicas no formato OpenSSH.
+- [ ] Definir um mecanismo próprio de challenge-response do MemoryDB sobre a conexão TLS; não implementar o protocolo SSH.
+- [ ] Gerar desafios aleatórios, de uso único, com validade curta e associados à conexão que os solicitou.
+- [ ] Vincular a prova criptográfica à sessão TLS, incluindo material obtido por TLS exporter.
+- [ ] Definir uma mensagem assinada canônica e versionada, com separação de domínio específica do MemoryDB, identidade, identificador da chave, desafio e vínculo da sessão.
+- [ ] Validar assinaturas Ed25519 e rejeitar desafios expirados, reutilizados ou associados a outra conexão.
+- [ ] Definir identificadores de identidade e de chave, sem utilizar a chave privada como identificador.
+- [ ] Permitir múltiplas chaves públicas por identidade para facilitar rotação.
+- [ ] Permitir desativação e revogação de identidades e chaves.
+- [ ] Diferenciar identidades de aplicações (`application`) e usuários humanos (`human`).
+- [ ] Documentar o formato de configuração e o fluxo de autenticação para clientes e operadores.
+
+A mensagem assinada deverá ter representação determinística e especificação criptográfica revisada antes da implementação. Não se deverá assinar uma serialização Protobuf arbitrária sem definir canonicalização.
+
+A chave privada de identidade permanece exclusivamente com o cliente e nunca é transmitida ao servidor. O cliente prova posse da chave por meio da assinatura do desafio.
+
+O uso de chaves OpenSSH refere-se ao formato e à interoperabilidade das chaves públicas/privadas Ed25519. Não significa que o servidor implementará SSH, aceitará sessões SSH ou utilizará SSH como transporte do protocolo de dados.
+
+#### 11.3. Configuração e ciclo de vida das identidades
+
+- [ ] Definir arquivo YAML externo com schema versionado para identidades, chaves e permissões.
+- [ ] Carregar e validar a configuração no startup.
+- [ ] Falhar o startup quando a configuração obrigatória estiver ausente, inválida ou inconsistente.
+- [ ] Definir política inicial de atualização por reinicialização do servidor.
+- [ ] Validar referências, identificadores duplicados, chaves malformadas e permissões desconhecidas.
+- [ ] Definir exemplos sem credenciais reais e documentação de operação.
+- [ ] Definir permissões mínimas para diretórios e arquivos de chaves locais.
+- [ ] Impedir que chaves privadas, certificados privados, chaves de CA e passphrases sejam versionados ou registrados em logs.
+
+A configuração inicial será carregada no startup; recarga dinâmica e API administrativa não fazem parte do primeiro escopo. Uma configuração de segurança ausente ou inválida deverá impedir a inicialização, em vez de iniciar o servidor em modo inseguro.
+
+#### 11.4. Autorização
+
+- [ ] Associar a identidade autenticada à conexão.
+- [ ] Definir autorização por operação, inicialmente para `PING`, `GET`, `SET` e `DELETE`.
+- [ ] Adotar negação por padrão (`deny by default`).
+- [ ] Validar autorização antes da execução do comando na Engine.
+- [ ] Definir comportamento e erros para operações não autorizadas.
+- [ ] Criar testes de isolamento entre identidades e permissões.
+
+O primeiro escopo não inclui ACL por prefixo de chave ou por chave individual. Isolamento por tenant também não será presumido: deverá ser objeto de decisão arquitetural própria antes de ser implementado.
+
+#### 11.5. Ferramentas e testes de segurança
+
+- [ ] Criar `scripts/security/generate-identity-key.sh` para gerar chaves de identidade Ed25519/OpenSSH.
+- [ ] Criar `scripts/security/generate-server-tls.sh` para gerar CA e certificados locais de laboratório, separados das chaves de identidade.
+- [ ] Criar `scripts/security/validate-security-config.sh` para validar arquivos e configurações.
+- [ ] Garantir que os scripts não sobrescrevam material existente silenciosamente e não imprimam segredos.
+- [ ] Aplicar permissões restritivas aos diretórios e arquivos privados.
+- [ ] Criar testes de autenticação válida e inválida, replay, expiração, revogação, rotação e autorização.
+- [ ] Testar falhas de TLS e garantir que não exista caminho alternativo sem autenticação.
+- [ ] Documentar geração, distribuição, rotação, revogação e armazenamento seguro das chaves.
+
+Como convenção de desenvolvimento, os arquivos locais poderão ficar sob `~/.config/memorydb/`, separando `keys/` e `tls/`. Diretórios privados deverão ter permissão restrita (por exemplo, `700`) e arquivos privados deverão ser legíveis apenas pelo proprietário (por exemplo, `600`).
+
+Deverão existir dois conjuntos independentes de material criptográfico: as chaves Ed25519 dos clientes, utilizadas para autenticação de identidade, e a chave/certificado TLS do servidor, utilizados para proteger e identificar o endpoint. Esses pares não poderão ser reutilizados entre finalidades.
+
+#### 11.6. Limites do primeiro escopo
+
+Não fazem parte desta entrega inicial: implementação do protocolo SSH, OAuth/OIDC, LDAP, banco de usuários, API administrativa, recarga dinâmica de identidades, autenticação por senha, mTLS como mecanismo primário de autenticação de clientes, ACL por chave/prefixo e rate limiting distribuído.
+
+A proteção contra abuso de conexões e requisições deverá aproveitar e evoluir os limites operacionais existentes, sem antecipar mecanismos distribuídos. SSH poderá ser utilizado externamente para administração ou túneis, mas não substituirá TLS nem o protocolo de autenticação do MemoryDB.
+
+### Fase 12 — CLI oficial
+
+**Status: planejada — depende da conclusão da Fase 11 para autenticação e transporte seguro.**
+
+A CLI será a interface oficial para interação humana e automação. Deverá utilizar o driver Go público, sem importar pacotes internos do servidor, e manter a separação entre interface de utilização, cliente e implementação do banco.
+
+#### 12.1. Modo interativo
+
+- [ ] Criar executável oficial `memorydb` com modo interativo.
+- [ ] Manter uma conexão persistente durante a sessão.
+- [ ] Implementar comandos `PING`, `SET`, `GET`, `DELETE` e `EXIT`/`QUIT`.
+- [ ] Definir sintaxe, validação de argumentos e mensagens de erro consistentes.
+- [ ] Implementar ajuda integrada e documentação dos comandos.
+- [ ] Avaliar histórico de comandos, garantindo que credenciais e dados sensíveis não sejam armazenados indevidamente.
+- [ ] Tratar desconexões, encerramento do servidor e resultados indeterminados sem retries implícitos.
+
+#### 12.2. Modo não interativo
+
+- [ ] Permitir execução de comandos individuais por argumentos.
+- [ ] Permitir execução de scripts por arquivo e por `stdin`.
+- [ ] Definir códigos de saída estáveis para sucesso, erro de uso, erro de conexão/autenticação, erro do servidor e resultado indeterminado.
+- [ ] Disponibilizar saída legível por humanos e formato JSON estável para automação.
+- [ ] Definir comportamento para encadeamento de comandos e interrupção após falhas.
+- [ ] Preservar suporte a valores binários, evitando depender exclusivamente de argumentos de shell para transportar dados arbitrários.
+
+#### 12.3. Conectividade e segurança
+
+- [ ] Integrar TLS 1.3 e validação do certificado do servidor conforme a Fase 11.
+- [ ] Integrar autenticação Ed25519 com chaves privadas no formato OpenSSH.
+- [ ] Permitir selecionar identidade e caminho da chave privada.
+- [ ] Solicitar passphrase de forma segura quando necessário, sem aceitá-la em argumentos de linha de comando ou registrá-la em logs.
+- [ ] Definir configuração de endpoint, CA confiável e identidade de cliente.
+- [ ] Produzir erros claros para falhas de TLS, autenticação e autorização.
+
+#### 12.4. Integração, testes e documentação
+
+- [ ] Utilizar exclusivamente a API pública do driver Go.
+- [ ] Criar testes unitários para parser, comandos, códigos de saída e formatos de saída.
+- [ ] Criar testes de integração com o servidor.
+- [ ] Testar os modos interativo e não interativo em cenários de sucesso e falha.
+- [ ] Documentar instalação, configuração, comandos, exemplos e automação.
+- [ ] Publicar exemplos de uso em shell e pipelines de CI.
+
+A CLI permitirá que linguagens sem driver oficial interajam com o MemoryDB por meio de processos externos e scripts. Ela não substituirá drivers nativos quando estes forem necessários para integração direta, tipagem, controle de ciclo de vida ou desempenho.
+
+O contrato público de comunicação deverá permanecer documentado para permitir que outras linguagens implementem clientes independentes, sem depender da CLI como intermediária.
+
+A CLI depende da Fase 11 para o fluxo final de TLS e autenticação. O desenvolvimento de parser, interface e execução de comandos poderá ser preparado antes, mas a entrega utilizável deverá respeitar a política de segurança obrigatória do servidor.
+
+### Fase 13 — TTL (Time To Live)
 
 **Status: planejada**
 
-- [ ] Implementar suporte a TLS.
-- [ ] Definir autenticação de clientes.
-- [ ] Definir autorização de operações.
-- [ ] Avaliar isolamento por usuário ou tenant.
-- [ ] Definir política de rotação de credenciais.
-- [ ] Avaliar proteção contra abuso de conexões e requisições.
-- [ ] Documentar configurações e requisitos de segurança.
+- [ ] Definir formalmente a semântica do TTL.
+- [ ] Definir o comportamento para TTL igual a zero.
+- [ ] Definir o comportamento para chaves expiradas.
+- [ ] Armazenar metadados de expiração nas entradas.
+- [ ] Implementar expiração durante operações de leitura.
+- [ ] Avaliar mecanismo de limpeza periódica.
+- [ ] Garantir segurança em operações concorrentes.
+- [ ] Implementar testes de expiração.
+- [ ] Expor TTL nos drivers.
 
-TLS deverá ser a camada responsável pela proteção criptográfica da comunicação. SSH poderá ser considerado futuramente para administração ou criação de túneis, mas não será tratado como substituto do TLS.
+A implementação deverá considerar precisão, custo de limpeza e impacto sobre a concorrência do Storage.
 
-### Fase 14 — Protocolos e transportes alternativos
+A semântica do TTL deverá ser compatível com o contrato Protobuf existente, evitando alterações desnecessárias no formato de comunicação.
 
-**Status: planejada**
+A integração do TTL com idempotência também deverá preservar o fingerprint semântico das operações SET, considerando o valor de `ttl_ms`.
 
-- [ ] Avaliar suporte a outros protocolos de serialização.
-- [ ] Avaliar suporte a novos transportes.
-- [ ] Avaliar um adaptador compatível com Redis RESP.
-- [ ] Separar a semântica de comandos do protocolo externo.
-- [ ] Mapear comandos externos para o modelo interno.
-- [ ] Criar testes de compatibilidade.
-
-Um adaptador RESP deverá converter os comandos Redis para operações da Engine, sem introduzir dependência do RESP no núcleo do banco.
-
-A implementação de novos protocolos ou transportes deverá preservar as regras de desacoplamento e reutilizar os componentes internos sempre que possível.
-
-### Fase 15 — Persistência
+### Fase 14 — Persistência
 
 **Status: futura**
 
@@ -962,7 +1041,83 @@ A persistência dos dados e dos registros de idempotência deverá ser tratada d
 
 A implementação deverá evitar situações em que o banco recupere uma mutação sem seu registro correspondente, ou recupere um registro de idempotência sem a mutação associada.
 
-### Fase 16 — Distribuição e escalabilidade
+### Fase 15 — Drivers oficiais adicionais
+
+**Status: planejada**
+
+A fase preserva o objetivo original de implementar o driver Java e amplia o escopo para disponibilizar drivers oficiais em outras linguagens, sempre consumindo o contrato público do MemoryDB.
+
+#### 15.1. Driver Java
+
+- [ ] Definir a estrutura do módulo Java.
+- [ ] Gerar as classes Java a partir do contrato Protobuf.
+- [ ] Implementar conexão TCP.
+- [ ] Implementar framing compatível com o driver Go.
+- [ ] Implementar serialização e desserialização Protobuf.
+- [ ] Implementar `PING`, `SET`, `GET` e `DELETE`.
+- [ ] Implementar tratamento de erros.
+- [ ] Definir o gerenciamento de conexões e operações concorrentes.
+- [ ] Avaliar suporte a cancelamento e deadlines.
+- [ ] Definir como representar resultados indeterminados.
+- [ ] Criar testes unitários.
+- [ ] Criar testes de integração com o servidor Go.
+- [ ] Validar interoperabilidade entre os drivers Go e Java.
+
+#### 15.2. Driver Node.js / TypeScript
+
+- [ ] Definir a estrutura e a API pública do pacote.
+- [ ] Implementar conexão TCP e framing compatíveis com o contrato.
+- [ ] Implementar serialização e desserialização Protobuf.
+- [ ] Implementar `PING`, `SET`, `GET` e `DELETE`.
+- [ ] Definir gerenciamento de conexões, concorrência, cancelamento e deadlines.
+- [ ] Representar erros de aplicação, transporte, protocolo e resultados indeterminados.
+- [ ] Implementar suporte explícito a `OperationID` em `SET` e `DELETE`.
+- [ ] Criar testes unitários e de integração com o servidor Go.
+
+#### 15.3. Driver Rust
+
+- [ ] Definir a estrutura do crate e a API pública.
+- [ ] Implementar conexão TCP e framing compatíveis com o contrato.
+- [ ] Implementar serialização e desserialização Protobuf.
+- [ ] Implementar `PING`, `SET`, `GET` e `DELETE`.
+- [ ] Definir gerenciamento de conexões, concorrência e cancelamento.
+- [ ] Representar erros e resultados indeterminados explicitamente.
+- [ ] Implementar suporte explícito a `OperationID` em `SET` e `DELETE`.
+- [ ] Criar testes unitários e de integração com o servidor Go.
+
+#### 15.4. Driver Python
+
+- [ ] Definir a estrutura do pacote e a API pública.
+- [ ] Implementar conexão TCP e framing compatíveis com o contrato.
+- [ ] Implementar serialização e desserialização Protobuf.
+- [ ] Implementar `PING`, `SET`, `GET` e `DELETE`.
+- [ ] Definir gerenciamento de conexões, concorrência e cancelamento.
+- [ ] Representar erros e resultados indeterminados explicitamente.
+- [ ] Implementar suporte explícito a `OperationID` em `SET` e `DELETE`.
+- [ ] Criar testes unitários e de integração com o servidor Go.
+
+Todos os drivers deverão implementar o mesmo contrato de comunicação, sem depender de detalhes internos da implementação Go ou do servidor.
+
+O tratamento de resultados indeterminados deverá preservar a mesma semântica do driver Go: quando não for possível confirmar a execução de uma operação, o consumidor deverá receber uma indicação explícita, sem retry automático implícito.
+
+Os drivers deverão permitir que a aplicação consumidora forneça e reutilize o mesmo `OperationID` nas tentativas de uma mesma operação lógica. A implementação de cada linguagem deverá respeitar as garantias e limitações de idempotência documentadas pelo servidor.
+
+### Fase 16 — Protocolos e transportes alternativos
+
+**Status: planejada**
+
+- [ ] Avaliar suporte a outros protocolos de serialização.
+- [ ] Avaliar suporte a novos transportes.
+- [ ] Avaliar um adaptador compatível com Redis RESP.
+- [ ] Separar a semântica de comandos do protocolo externo.
+- [ ] Mapear comandos externos para o modelo interno.
+- [ ] Criar testes de compatibilidade.
+
+Um adaptador RESP deverá converter os comandos Redis para operações da Engine, sem introduzir dependência do RESP no núcleo do banco.
+
+A implementação de novos protocolos ou transportes deverá preservar as regras de desacoplamento e reutilizar os componentes internos sempre que possível.
+
+### Fase 17 — Distribuição e escalabilidade
 
 **Status: futura**
 
@@ -1004,6 +1159,9 @@ A evolução distribuída também exigirá revisar o escopo da idempotência, qu
 - Evitar que mecanismos de observabilidade criem dependências desnecessárias no núcleo do banco.
 - Manter a implementação do Storage independente do módulo Server, consumindo-a por meio de uma interface definida pela Engine.
 - Não confundir independência de módulo Go com isolamento de processo ou comunicação entre serviços.
+- Não versionar chaves privadas, passphrases, tokens, certificados privados ou material privado de CA.
+- Manter separados os pares de chaves de identidade dos clientes e o material TLS do servidor.
+- Não introduzir modo de operação sem TLS/autenticação como fallback implícito após a implementação da Fase 11.
 
 ## 11. Critérios de conclusão do MVP
 
@@ -1044,13 +1202,31 @@ O projeto pode avançar para as próximas evoluções sem depender de novas func
 | 7 | Driver Go | Concluída |
 | 8 | API e integração | Concluída |
 | 9 | Consolidação e documentação | Concluída |
-| 10 | Driver Java | Planejada |
-| 11 | TTL | Planejada |
-| 12 | Robustez, confiabilidade e utilização | Parcialmente concluída; dimensionamento e logging operacional concluídos |
-| 13 | Segurança | Planejada |
-| 14 | Protocolos alternativos | Planejada |
-| 15 | Persistência | Futura |
-| 16 | Distribuição e escalabilidade | Futura |
+| 10 | Robustez, confiabilidade e utilização | Parcialmente concluída; dimensionamento, idempotência e logging operacional concluídos |
+| 11 | Segurança | Planejada; decisões arquiteturais iniciais definidas |
+| 12 | CLI oficial | Planejada; depende da Fase 11 |
+| 13 | TTL | Planejada |
+| 14 | Persistência | Futura |
+| 15 | Drivers oficiais adicionais (Java, Node.js/TypeScript, Rust e Python) | Planejada |
+| 16 | Protocolos e transportes alternativos | Planejada |
+| 17 | Distribuição e escalabilidade | Futura |
+
+### Ordem recomendada de execução
+
+A numeração das fases foi reorganizada para refletir a sequência recomendada de implementação. As fases concluídas de 1 a 9 preservam sua numeração e seu histórico. As fases futuras foram renumeradas sem remover checkpoints ou alterar o registro do que já foi implementado.
+
+1. **Fase 10 — Robustez, confiabilidade e experiência de utilização:** concluir os itens operacionais pendentes, incluindo métricas, tracing e centralização de logs.
+2. **Fase 11 — Segurança:** formalizar a especificação e implementar TLS, autenticação e autorização.
+3. **Fase 12 — CLI oficial:** disponibilizar a interface interativa e não interativa após a conclusão dos mecanismos obrigatórios de segurança.
+4. **Fase 13 — TTL:** implementar a expiração de chaves, já prevista no contrato Protobuf.
+5. **Fase 14 — Persistência:** projetar armazenamento durável e recuperação consistente.
+6. **Fase 15 — Drivers oficiais adicionais:** implementar Java, Node.js/TypeScript, Rust e Python sobre contratos e comportamentos consolidados.
+7. **Fase 16 — Protocolos e transportes alternativos:** avaliar e implementar novos adaptadores sem acoplar o núcleo.
+8. **Fase 17 — Distribuição e escalabilidade:** avaliar particionamento, replicação e consistência entre instâncias.
+
+Essa sequência prioriza primeiro a segurança e a experiência de utilização, depois os fundamentos funcionais e de durabilidade do banco. A expansão de linguagens, protocolos, transportes e distribuição fica para etapas posteriores, quando os contratos e comportamentos centrais estiverem mais maduros.
+
+**Política de versão:** enquanto o projeto permanecer em desenvolvimento e o conjunto planejado de segurança e operação não estiver concluído, manter a versão do projeto em `v0.1.0`, sem propor criação de tags ou releases. A versão `v1` no caminho `protocol/proto/memorydb/v1` identifica a versão do contrato de protocolo, não uma versão de release do produto.
 
 **Organização atual dos scripts — 28/11/2026**
 
