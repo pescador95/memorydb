@@ -42,6 +42,8 @@ type Handler struct {
 	processingMu         sync.Mutex
 	inFlightRequests     int
 	processingMemoryUsed int64
+
+	observer HandlerObserver
 }
 
 // HandlerConfig representa os limites operacionais e de recursos das operações TCP.
@@ -52,6 +54,8 @@ type HandlerConfig struct {
 	MaxInFlightRequests    int
 	MaxFramePayloadSize    int64
 	ProcessingMemoryBudget int64
+
+	Observer HandlerObserver
 }
 
 // NewHandler cria um Handler com suas dependências.
@@ -137,6 +141,7 @@ func NewHandlerWithConfig(
 		maxInFlightRequests:    maxInFlightRequests,
 		maxFramePayloadSize:    uint32(maxFramePayloadSize),
 		processingMemoryBudget: config.ProcessingMemoryBudget,
+		observer:               config.Observer,
 	}, nil
 }
 
@@ -200,6 +205,13 @@ func (h *Handler) Handle(conn net.Conn) error {
 				category = handlerErrorDebug
 			}
 
+			if h.observer != nil &&
+				(errors.Is(err, transporttcp.ErrInvalidFrameSize) ||
+					errors.Is(err, transporttcp.ErrFrameTooLarge) ||
+					errors.Is(err, io.ErrUnexpectedEOF)) {
+				h.observer.ProtocolError()
+			}
+
 			return newHandlerError(
 				category,
 				"read request frame",
@@ -235,6 +247,11 @@ func (h *Handler) reserveProcessing(frameSize uint32) (func(), error) {
 	h.processingMemoryUsed += reservation
 	h.processingMu.Unlock()
 
+	if h.observer != nil {
+		h.observer.AddInFlightRequests(1)
+		h.observer.AddProcessingMemoryReserved(reservation)
+	}
+
 	var once sync.Once
 
 	release := func() {
@@ -243,6 +260,11 @@ func (h *Handler) reserveProcessing(frameSize uint32) (func(), error) {
 			h.inFlightRequests--
 			h.processingMemoryUsed -= reservation
 			h.processingMu.Unlock()
+
+			if h.observer != nil {
+				h.observer.AddInFlightRequests(-1)
+				h.observer.AddProcessingMemoryReserved(-reservation)
+			}
 		})
 	}
 
@@ -260,13 +282,32 @@ func (h *Handler) processFrame(
 		defer release()
 	}
 
+	startedAt := time.Now()
+	operation := "UNKNOWN"
+
+	if h.observer != nil {
+		defer func() {
+			h.observer.RequestDuration(operation, time.Since(startedAt))
+		}()
+	}
+
 	request, err := h.codec.DecodeRequest(payload)
 	if err != nil {
+		if h.observer != nil {
+			h.observer.ProtocolError()
+		}
+
 		return newHandlerError(
 			handlerErrorWarn,
 			"decode request",
 			err,
 		)
+	}
+
+	operation = requestOperation(request)
+
+	if h.observer != nil {
+		h.observer.RequestReceived(operation)
 	}
 
 	response := h.executeRequest(request)
@@ -307,6 +348,15 @@ func (h *Handler) processFrame(
 			"write response frame",
 			err,
 		)
+	}
+
+	if h.observer != nil {
+		result := "error"
+		if response != nil && response.Success {
+			result = "success"
+		}
+
+		h.observer.RequestCompleted(operation, result)
 	}
 
 	return nil
@@ -459,4 +509,31 @@ func (h *Handler) inFlightRequestCount() int {
 	defer h.processingMu.Unlock()
 
 	return h.inFlightRequests
+}
+
+func requestOperation(request *protocol.Request) string {
+	if request == nil || request.Command == nil {
+		return "UNKNOWN"
+	}
+
+	switch command := request.Command.(type) {
+	case *protocol.PingCommand:
+		if command != nil {
+			return "PING"
+		}
+	case *protocol.GetCommand:
+		if command != nil {
+			return "GET"
+		}
+	case *protocol.SetCommand:
+		if command != nil {
+			return "SET"
+		}
+	case *protocol.DeleteCommand:
+		if command != nil {
+			return "DELETE"
+		}
+	}
+
+	return "UNKNOWN"
 }

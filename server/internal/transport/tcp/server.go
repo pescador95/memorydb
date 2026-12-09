@@ -47,12 +47,14 @@ type Server struct {
 	connectionsDone chan struct{}
 	waitOnce        sync.Once
 	maxConnections  int
+	observer        ServerObserver
 }
 
 // ServerConfig define os limites operacionais do servidor TCP.
 type ServerConfig struct {
 	MaxConnections int
 	Logger         *slog.Logger
+	Observer       ServerObserver
 }
 
 func NewServer(listener net.Listener, handler *Handler) (*Server, error) {
@@ -86,6 +88,7 @@ func NewServerWithConfig(
 		maxConnections:  config.MaxConnections,
 		activeConns:     make(map[net.Conn]struct{}),
 		connectionsDone: make(chan struct{}),
+		observer:        config.Observer,
 	}, nil
 }
 
@@ -228,6 +231,9 @@ func (s *Server) Serve() (serveErr error) {
 
 		if len(s.activeConns) >= s.maxConnections {
 			s.mu.Unlock()
+			if s.observer != nil {
+				s.observer.RejectedConnection()
+			}
 			_ = conn.Close()
 			continue
 		}
@@ -236,12 +242,20 @@ func (s *Server) Serve() (serveErr error) {
 		s.connections.Add(1)
 		s.mu.Unlock()
 
+		if s.observer != nil {
+			s.observer.AddActiveConnections(1)
+		}
+
 		go func(conn net.Conn) {
 			defer func() {
 				s.mu.Lock()
 				delete(s.activeConns, conn)
 				s.updateStoppedLocked()
 				s.mu.Unlock()
+
+				if s.observer != nil {
+					s.observer.AddActiveConnections(-1)
+				}
 
 				s.connections.Done()
 			}()

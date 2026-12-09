@@ -16,9 +16,11 @@ const (
 	envReadTimeout     = "MEMORYDB_READ_TIMEOUT"
 	envWriteTimeout    = "MEMORYDB_WRITE_TIMEOUT"
 	envHealthAddress   = "MEMORYDB_HEALTH_ADDR"
+	envMetricsAddress  = "MEMORYDB_METRICS_ADDR"
 	envLogLevel        = "MEMORYDB_LOG_LEVEL"
 
 	defaultHealthAddress   = ":8081"
+	defaultMetricsAddress  = "127.0.0.1:9090"
 	defaultShutdownTimeout = 10 * time.Second
 	defaultLogLevel        = "INFO"
 )
@@ -34,6 +36,7 @@ type Config struct {
 	ReadTimeout     time.Duration
 	WriteTimeout    time.Duration
 	HealthAddress   string
+	MetricsAddress  string
 	LogLevel        slog.Level
 	Resources       resources.ResourceConfig
 }
@@ -74,6 +77,11 @@ func loadWithResourceConfig(
 		defaultHealthAddress,
 	)
 
+	metricsAddress := defaultMetricsAddress
+	if value, exists := os.LookupEnv(envMetricsAddress); exists {
+		metricsAddress = value
+	}
+
 	logLevel, err := logging.ParseLevel(environmentValue(envLogLevel, defaultLogLevel))
 	if err != nil {
 		return Config{}, fmt.Errorf("load log configuration from %s: %w", envLogLevel, err)
@@ -109,6 +117,7 @@ func loadWithResourceConfig(
 		ReadTimeout:     readTimeout,
 		WriteTimeout:    writeTimeout,
 		HealthAddress:   healthAddress,
+		MetricsAddress:  metricsAddress,
 		LogLevel:        logLevel,
 		Resources:       resourceConfig,
 	}, nil

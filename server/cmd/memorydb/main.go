@@ -18,9 +18,12 @@ import (
 	"github.com/pescador95/memorydb/server/internal/health"
 	"github.com/pescador95/memorydb/server/internal/idempotency"
 	"github.com/pescador95/memorydb/server/internal/logging"
+	servermetrics "github.com/pescador95/memorydb/server/internal/metrics"
 	"github.com/pescador95/memorydb/server/internal/transport/tcp"
 	memorystorage "github.com/pescador95/memorydb/storage/go"
 )
+
+const defaultMetricsCollectionInterval = 5 * time.Second
 
 var errServerStoppedUnexpectedly = errors.New("server stopped unexpectedly")
 
@@ -45,8 +48,7 @@ func run() error {
 	)
 }
 
-// runWith inicializa os servidores TCP e HTTP usando dependências externas
-// injetáveis.
+// runWith inicializa os servidores usando dependências externas injetáveis.
 func runWith(
 	loadConfig func() (serverconfig.Config, error),
 	listen func(network, address string) (net.Listener, error),
@@ -68,7 +70,6 @@ func runWithOutput(
 	) (context.Context, context.CancelFunc),
 	output io.Writer,
 ) (runErr error) {
-	// Logger de fallback para falhas ocorridas antes de carregar a configuração.
 	logger := logging.NewJSONLogger(output, slog.LevelInfo)
 
 	defer func() {
@@ -85,7 +86,6 @@ func runWithOutput(
 		return fmt.Errorf("load server configuration: %w", err)
 	}
 
-	// A partir daqui, os registros respeitam MEMORYDB_LOG_LEVEL.
 	logger = logging.NewJSONLogger(output, config.LogLevel)
 
 	if err := config.Resources.Validate(); err != nil {
@@ -140,6 +140,33 @@ func runWithOutput(
 		return fmt.Errorf("create idempotency executor: %w", err)
 	}
 
+	var (
+		metricSet *servermetrics.Metrics
+		collector *servermetrics.Collector
+	)
+
+	var handlerObserver tcp.HandlerObserver
+	var serverObserver tcp.ServerObserver
+
+	if config.MetricsAddress != "" {
+		metricSet = servermetrics.New()
+
+		collector, err = servermetrics.NewCollector(
+			metricSet,
+			storage,
+			executor,
+			defaultMetricsCollectionInterval,
+		)
+		if err != nil {
+			return fmt.Errorf("create metrics collector: %w", err)
+		}
+	}
+
+	if metricSet != nil {
+		handlerObserver = metricSet
+		serverObserver = metricSet
+	}
+
 	messageCodec := protobuf.New()
 	commandEngine := engine.New(storage)
 
@@ -153,6 +180,7 @@ func runWithOutput(
 			MaxInFlightRequests:    config.Resources.Network.MaxInFlightRequests,
 			MaxFramePayloadSize:    config.Resources.Network.MaxFramePayloadSize,
 			ProcessingMemoryBudget: config.Resources.Processing.MemoryBudget,
+			Observer:               handlerObserver,
 		},
 	)
 	if err != nil {
@@ -172,18 +200,31 @@ func runWithOutput(
 		)
 	}
 
+	var metricsListener net.Listener
+
+	if config.MetricsAddress != "" {
+		metricsListener, err = listen("tcp", config.MetricsAddress)
+		if err != nil {
+			return errors.Join(
+				fmt.Errorf("listen on metrics address %s: %w", config.MetricsAddress, err),
+				closeListeners(tcpListener, healthListener),
+			)
+		}
+	}
+
 	tcpServer, err := tcp.NewServerWithConfig(
 		tcpListener,
 		handler,
 		tcp.ServerConfig{
 			MaxConnections: config.Resources.Network.MaxConnections,
 			Logger:         logger,
+			Observer:       serverObserver,
 		},
 	)
 	if err != nil {
 		return errors.Join(
 			fmt.Errorf("create TCP server: %w", err),
-			closeListeners(tcpListener, healthListener),
+			closeListeners(tcpListener, healthListener, metricsListener),
 		)
 	}
 
@@ -191,7 +232,7 @@ func runWithOutput(
 	if err != nil {
 		return errors.Join(
 			fmt.Errorf("create health handler: %w", err),
-			closeListeners(tcpListener, healthListener),
+			closeListeners(tcpListener, healthListener, metricsListener),
 		)
 	}
 
@@ -199,8 +240,20 @@ func runWithOutput(
 	if err != nil {
 		return errors.Join(
 			fmt.Errorf("create health server: %w", err),
-			closeListeners(tcpListener, healthListener),
+			closeListeners(tcpListener, healthListener, metricsListener),
 		)
+	}
+
+	var metricsServer *servermetrics.Server
+
+	if metricsListener != nil {
+		metricsServer, err = servermetrics.NewServer(metricsListener, metricSet)
+		if err != nil {
+			return errors.Join(
+				fmt.Errorf("create metrics server: %w", err),
+				closeListeners(tcpListener, healthListener, metricsListener),
+			)
+		}
 	}
 
 	ctx, stop := notifyContext(
@@ -210,7 +263,27 @@ func runWithOutput(
 	)
 	defer stop()
 
-	serveResults := make(chan serveResult, 2)
+	var (
+		collectorCancel context.CancelFunc
+		collectorDone   chan error
+	)
+
+	if collector != nil {
+		var collectorCtx context.Context
+		collectorCtx, collectorCancel = context.WithCancel(context.Background())
+		collectorDone = make(chan error, 1)
+
+		go func() {
+			collectorDone <- collector.Run(collectorCtx)
+		}()
+	}
+
+	serveCount := 2
+	if metricsServer != nil {
+		serveCount++
+	}
+
+	serveResults := make(chan serveResult, serveCount)
 
 	go func() {
 		serveResults <- serveResult{
@@ -226,11 +299,29 @@ func runWithOutput(
 		}
 	}()
 
-	logger.Info(
-		"MemoryDB servers started",
+	if metricsServer != nil {
+		go func() {
+			serveResults <- serveResult{
+				name: "metrics HTTP",
+				err:  metricsServer.Serve(),
+			}
+		}()
+	}
+
+	loggerFields := []any{
 		"tcp_address", tcpListener.Addr().String(),
 		"health_address", healthListener.Addr().String(),
-	)
+	}
+
+	if metricsListener != nil {
+		loggerFields = append(
+			loggerFields,
+			"metrics_address",
+			metricsListener.Addr().String(),
+		)
+	}
+
+	logger.Info("MemoryDB servers started", loggerFields...)
 
 	select {
 	case result := <-serveResults:
@@ -240,6 +331,9 @@ func runWithOutput(
 		shutdownErr := shutdownServers(
 			tcpServer,
 			healthServer,
+			metricsServer,
+			collectorCancel,
+			collectorDone,
 			config.ShutdownTimeout,
 		)
 		shutdownDuration := time.Since(shutdownStarted)
@@ -251,7 +345,7 @@ func runWithOutput(
 			"shutdown_error", shutdownErr,
 		)
 
-		remainingErrors := collectServeErrors(serveResults, 1)
+		remainingErrors := collectServeErrors(serveResults, serveCount-1)
 
 		return errors.Join(
 			serveErr,
@@ -269,11 +363,14 @@ func runWithOutput(
 		shutdownErr := shutdownServers(
 			tcpServer,
 			healthServer,
+			metricsServer,
+			collectorCancel,
+			collectorDone,
 			config.ShutdownTimeout,
 		)
 		shutdownDuration := time.Since(shutdownStarted)
 
-		serveErrors := collectServeErrors(serveResults, 2)
+		serveErrors := collectServeErrors(serveResults, serveCount)
 
 		if shutdownErr == nil && len(serveErrors) == 0 {
 			logger.Info(
@@ -292,14 +389,17 @@ func runWithOutput(
 
 // shutdownServers encerra os servidores usando um único prazo global.
 //
-// O servidor TCP é encerrado primeiro para interromper a aceitação de novas
-// conexões e permitir que o readiness indique indisponibilidade enquanto
-// o servidor HTTP permanece ativo durante a drenagem.
+// O TCP é encerrado primeiro para interromper novas conexões e atualizar
+// o readiness antes do encerramento dos servidores HTTP.
 //
-// Se o encerramento HTTP falhar, Close força o fechamento das conexões.
+// O coletor é interrompido após a drenagem TCP e antes do encerramento
+// dos endpoints HTTP.
 func shutdownServers(
 	tcpServer *tcp.Server,
 	healthServer *health.Server,
+	metricsServer *servermetrics.Server,
+	cancelCollector context.CancelFunc,
+	collectorDone <-chan error,
 	timeout time.Duration,
 ) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -314,6 +414,25 @@ func shutdownServers(
 		)
 	}
 
+	if cancelCollector != nil {
+		cancelCollector()
+
+		select {
+		case err := <-collectorDone:
+			if err != nil {
+				shutdownErrors = append(
+					shutdownErrors,
+					fmt.Errorf("stop metrics collector: %w", err),
+				)
+			}
+		case <-ctx.Done():
+			shutdownErrors = append(
+				shutdownErrors,
+				fmt.Errorf("stop metrics collector: %w", ctx.Err()),
+			)
+		}
+	}
+
 	if err := healthServer.Shutdown(ctx); err != nil {
 		shutdownErrors = append(
 			shutdownErrors,
@@ -325,6 +444,22 @@ func shutdownServers(
 				shutdownErrors,
 				fmt.Errorf("force close health server: %w", closeErr),
 			)
+		}
+	}
+
+	if metricsServer != nil {
+		if err := metricsServer.Shutdown(ctx); err != nil {
+			shutdownErrors = append(
+				shutdownErrors,
+				fmt.Errorf("shutdown metrics server: %w", err),
+			)
+
+			if closeErr := metricsServer.Close(); closeErr != nil {
+				shutdownErrors = append(
+					shutdownErrors,
+					fmt.Errorf("force close metrics server: %w", closeErr),
+				)
+			}
 		}
 	}
 
@@ -380,6 +515,10 @@ func closeListeners(listeners ...net.Listener) error {
 	var closeErrors []error
 
 	for _, listener := range listeners {
+		if listener == nil {
+			continue
+		}
+
 		if err := listener.Close(); err != nil &&
 			!errors.Is(err, net.ErrClosed) {
 			closeErrors = append(
