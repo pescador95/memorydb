@@ -16,6 +16,8 @@ A arquitetura separa responsabilidades de:
 - comunicação de aplicações clientes por meio de um driver Go;
 - definição compartilhada de nomes de variáveis de ambiente e valores padrão;
 - detecção, dimensionamento e validação de recursos disponíveis no ambiente.
+- logging operacional estruturado;
+- instrumentação e exposição de métricas Prometheus.
 
 O armazenamento é implementado no módulo Go independente `storage/go`. O servidor utiliza esse módulo como biblioteca e injeta sua implementação no Engine por meio de uma interface definida no próprio módulo Server.
 
@@ -110,6 +112,8 @@ As responsabilidades internas do servidor estão distribuídas entre os seguinte
 | `server/internal/protocol` | Modelo interno de solicitações, comandos, respostas e resultados |
 | `server/internal/engine` | Validação e execução dos comandos e definição da interface de armazenamento |
 | `server/internal/idempotency` | Controle de identificadores de operação, fingerprints, deduplicação, concorrência, replay, capacidade e retenção |
+| `server/internal/logging` | Configuração e criação do logger operacional estruturado |
+| `server/internal/metrics` | Instrumentação Prometheus, coleta periódica e exposição HTTP de métricas |
 | `storage/go` | Implementação independente do armazenamento chave-valor em memória |
 
 ### 3.1 Diagrama de responsabilidades
@@ -130,6 +134,7 @@ flowchart TB
         Engine["engine.Engine"]
         StoragePort["engine.Storage (interface)"]
         Model["internal/protocol"]
+        Metrics["internal/metrics"]
     end
 
     subgraph StorageModule["Módulo storage/go"]
@@ -142,6 +147,7 @@ flowchart TB
     Entry --> Config
     Config --> SharedConfig
     Config --> Resources["server/resources"]
+    Entry --> Metrics
     Entry --> TCPServer
     Entry --> Handler
     Entry --> Idempotency
@@ -159,7 +165,8 @@ flowchart TB
     Engine --> StoragePort
     StorageImpl -. implementa .-> StoragePort
     Idempotency --> Model
-
+    Metrics -. implementa observadores .-> TCPServer
+    Metrics -. implementa observadores .-> Handler
     Client --> TCPServer
 ```
 
@@ -194,6 +201,10 @@ Os nomes das variáveis de ambiente e os valores padrão compartilhados são def
 O pacote `server/resources` é uma API Go pública dentro do módulo `server`. Ele detecta a capacidade disponível, calcula os limites dos componentes a partir de um perfil, aplica overrides e valida a configuração final. `server/internal/config` chama `LoadResourceConfigFromEnv()` durante o startup e agrega o resultado às configurações operacionais do servidor.
 
 O pacote de recursos não é uma camada de execução nem um serviço separado. Ele não detecta hardware dentro do Storage, Engine ou Handler: a detecção ocorre antes da composição e os componentes recebem somente seus próprios limites.
+
+A instrumentação Prometheus é implementada em server/internal/metrics. O pacote de métricas implementa os contratos de observação definidos pelo transporte TCP e recebe eventos do Handler e do Server. Essa integração utiliza interfaces e não introduz dependência de Prometheus nos componentes de transporte.
+
+O executável compõe as métricas e injeta os observadores durante a inicialização. Quando a exposição de métricas está desabilitada, os observadores não são configurados e o processamento TCP permanece desacoplado da biblioteca Prometheus.
 
 ### 3.3 Responsabilidades do Handler, Executor e Engine
 
@@ -363,7 +374,17 @@ O Handler executa o seguinte ciclo de processamento por conexão:
 
 Uma falha de leitura, decodificação, codificação ou escrita encerra o processamento daquela conexão.
 
-O Handler retorna o erro ao servidor. Atualmente, a goroutine criada por `Server.Serve()` descarta esse retorno, sem registro estruturado da falha.
+O Handler retorna erros classificados ao servidor. A goroutine criada por `Server.Serve()` encaminha esses erros ao mecanismo de logging do Server TCP, que converte as categorias em níveis do `slog` e registra a operação e a causa da falha. Erros de I/O classificados como DEBUG são suprimidos durante o shutdown para evitar ruído operacional.
+
+Quando a instrumentação está habilitada, o Handler também comunica eventos ao observador opcional:
+- registra uma solicitação depois que o frame foi lido e a mensagem Protobuf foi decodificada;
+- identifica a operação (PING, GET, SET, DELETE ou UNKNOWN);
+- registra a duração do processamento, incluindo decodificação, execução, codificação e transmissão da resposta;
+- registra a conclusão somente quando a resposta foi transmitida com sucesso, classificando o resultado conforme o campo Success da resposta;
+- contabiliza erros de framing e decodificação como erros de protocolo.
+O tempo de processamento é registrado mesmo quando ocorre uma falha após o início do processamento do frame. Solicitações que não chegam à etapa de decodificação não são contabilizadas como solicitações recebidas.
+
+O Handler também atualiza os indicadores de requisições em processamento e memória lógica reservada. Essas atualizações ocorrem quando uma reserva é adquirida e quando é liberada, inclusive nos caminhos de erro.
 
 ### 5.1 Resultados e erros do fluxo de idempotência
 
@@ -557,6 +578,8 @@ Os nomes e valores padrão compartilhados são definidos em `shared/config/defau
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de leitura TCP do Handler |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de escrita TCP do Handler |
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Tempo máximo aguardado pelo encerramento gracioso |
+| `MEMORYDB_HEALTH_ADDR` |	`:8081`  |	Endereço HTTP dos endpoints de health |
+| `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` | 	Endereço HTTP do endpoint Prometheus; valor vazio desabilita as métricas |
 | `MEMORYDB_LOG_LEVEL` | `INFO` | Severidade mínima dos logs (`DEBUG`, `INFO`, `WARN` ou `ERROR`) |
 
 O perfil padrão de recursos é `mid`. Limites como máximo de conexões, requisições em processamento, payload máximo, capacidade e orçamento de idempotência são determinados pelo perfil e podem ser sobrescritos por variáveis como `MEMORYDB_MAX_CONNECTIONS`, `MEMORYDB_MAX_IN_FLIGHT_REQUESTS`, `MEMORYDB_MAX_FRAME_PAYLOAD_SIZE`, `MEMORYDB_IDEMPOTENCY_MAX_ENTRIES` e `MEMORYDB_IDEMPOTENCY_RETENTION`.
@@ -565,9 +588,11 @@ As durações operacionais utilizam o formato aceito por `time.ParseDuration`. A
 
 A configuração do endereço é carregada como texto. A validação de sua utilização como endereço TCP ocorre quando o executável tenta criar o listener por meio de `net.Listen`.
 
-O ponto de entrada cria inicialmente um logger JSON de fallback em nível `INFO`, carrega a configuração e então aplica o nível definido por `MEMORYDB_LOG_LEVEL`. Depois valida os recursos e os limites de frames, registra a configuração calculada e compõe Storage, Executor de idempotência, codec, Engine e Handler. Os listeners TCP e HTTP de health são criados e o logger é injetado no Server TCP. Por fim, os dois servidores são iniciados em goroutines e o executável aguarda um sinal (`SIGINT`/`SIGTERM`) ou término inesperado de um dos servidores para coordenar o shutdown.
+O ponto de entrada cria inicialmente um logger JSON de fallback em nível `INFO`, carrega a configuração e aplica o nível definido por `MEMORYDB_LOG_LEVEL`. Em seguida, valida os recursos e os limites de frames, registra a configuração calculada e compõe Storage, Executor de idempotência, codec, Engine e Handler.
 
-O Executor é criado uma única vez durante a composição do servidor e compartilhado pelos handlers das conexões atendidas pelo mesmo processo.
+Quando `MEMORYDB_METRICS_ADDR` não está vazio, cria uma instância independente de métricas Prometheus, um coletor periódico e os observadores utilizados pelo Handler e pelo Server TCP. O intervalo de coleta de estatísticas de Storage e Idempotência é de cinco segundos.
+
+O executável cria os listeners TCP e HTTP de health e, quando habilitado, o listener HTTP de métricas. O logger é injetado no Server TCP. Os servidores são iniciados em goroutines, enquanto o executável aguarda um sinal (`SIGINT`/`SIGTERM`) ou o término inesperado de um servidor para coordenar o shutdown.
 
 ### 8.1. Logging operacional
 
@@ -578,7 +603,7 @@ Antes de a configuração ser carregada, um logger JSON de fallback em nível `I
 Os eventos atualmente registrados pelo executável incluem:
 
 - configuração de recursos carregada, com perfil, orçamentos e limites calculados;
-- início dos servidores TCP e HTTP de health, com seus endereços efetivos;
+- início dos servidores TCP, HTTP de health e, quando habilitado, HTTP de métricas, com seus endereços efetivos;
 - solicitação de encerramento;
 - resultado da tentativa de shutdown após término inesperado de um servidor;
 - encerramento concluído, com duração;
@@ -586,9 +611,11 @@ Os eventos atualmente registrados pelo executável incluem:
 
 O servidor TCP recebe o mesmo logger por injeção em `ServerConfig`. O Handler classifica erros de processamento sem depender de `slog`; o Server converte as categorias em níveis de log e registra `operation` e `error`. Falhas de framing inválido ou payload acima do limite e erros de decodificação são `WARN`; falhas internas de configuração de I/O, leitura/escrita e limites de admissão são normalmente `DEBUG`; falhas de codificação de resposta e inconsistências internas são `ERROR`. Erros `DEBUG` de I/O causados pelo fechamento de conexões durante o shutdown são suprimidos; avisos e erros continuam sendo registrados.
 
-O logger não registra cada operação de negócio individualmente. Chaves, valores e payloads das requisições não são incluídos nos eventos descritos. O registro de erros de conexão é operacional e não representa métricas, tracing, correlação distribuída ou exportação para um backend externo.
+O logging operacional permanece desacoplado de fornecedores externos: utiliza a biblioteca padrão Go `log/slog`, com saída JSON em stdout.
 
-A implementação permanece desacoplada de fornecedores de observabilidade: utiliza somente a biblioteca padrão Go `log/slog` e escreve em stdout. A coleta/centralização dos logs e a instrumentação com métricas e traces permanecem evoluções futuras.
+As métricas são implementadas separadamente pelo pacote `server/internal/metrics`, utilizando a biblioteca Prometheus. A coleta e a exposição dessas métricas não alteram o formato dos logs nem introduzem dependência de Prometheus no Handler ou no Server TCP.
+
+A centralização dos logs, o tracing distribuído e a exportação de traces para backends externos permanecem evoluções futuras.
 
 ### 8.2. Semântica do shutdown
 
@@ -629,6 +656,81 @@ Os valores padrão são:
 Os valores são configuráveis por `MEMORYDB_READ_TIMEOUT` e `MEMORYDB_WRITE_TIMEOUT`, respectivamente.
 
 Esses timeouts limitam a duração das operações de I/O correspondentes. Não constituem um timeout global de execução de comandos, nem um limite de duração de todas as operações internas do servidor.
+
+### 8.5. Métricas Prometheus
+
+O MemoryDB disponibiliza métricas operacionais por meio do pacote `server/internal/metrics`, utilizando a biblioteca `github.com/prometheus/client_golang`.
+
+A implementação possui as seguintes responsabilidades:
+
+- **Metrics:** mantém as métricas Prometheus e um registry privado por instância.
+- **Collector:** consulta periodicamente as estatísticas do Storage e do Executor de idempotência e atualiza os respectivos indicadores.
+- **Server:** disponibiliza o endpoint HTTP `/metrics`.
+- **Handler e Server TCP:** emitem eventos por meio de interfaces de observação, sem importar diretamente a biblioteca Prometheus.
+
+O registry é criado por instância de `Metrics`, sem utilizar o registry global padrão do Prometheus. Isso mantém as instâncias independentes e evita compartilhamento acidental de métricas entre servidores.
+
+#### Configuração e exposição
+
+A variável `MEMORYDB_METRICS_ADDR` controla a criação do servidor HTTP de métricas.
+
+| Configuração | Comportamento |
+|---|---|
+| Variável ausente | Utiliza `127.0.0.1:9090` |
+| Variável com endereço | Inicia o servidor HTTP no endereço informado |
+| Variável vazia | Desabilita o servidor e a coleta de métricas |
+
+O endpoint é disponibilizado em:
+
+```text
+http://127.0.0.1:9090/metrics
+```
+
+O endereço acima corresponde à configuração padrão. O endereço efetivo é o configurado pelo operador.
+
+Por padrão, o listener utiliza loopback. Para permitir scraping externo, o operador precisa configurar explicitamente um endereço acessível pelo coletor, considerando os controles de rede do ambiente.
+
+A implementação atual não fornece autenticação ou TLS próprios para esse endpoint.
+
+#### Métricas expostas
+
+| Métrica | Tipo | Descrição |
+|---|---|---|
+| `memorydb_requests_received_total` | Counter | Solicitações recebidas e decodificadas, por operação |
+| `memorydb_requests_completed_total` | Counter | Respostas transmitidas, por operação e resultado |
+| `memorydb_request_duration_seconds` | Histogram | Duração do processamento e transmissão da resposta |
+| `memorydb_active_connections` | Gauge | Conexões TCP ativas |
+| `memorydb_rejected_connections_total` | Counter | Conexões rejeitadas pelo limite configurado |
+| `memorydb_in_flight_requests` | Gauge | Solicitações em processamento |
+| `memorydb_processing_memory_reserved_bytes` | Gauge | Memória lógica reservada para processamento |
+| `memorydb_protocol_errors_total` | Counter | Erros de framing e decodificação do protocolo |
+| `memorydb_storage_entries` | Gauge | Quantidade de entradas no Storage |
+| `memorydb_storage_memory_used_bytes` | Gauge | Consumo lógico contabilizado pelo Storage |
+| `memorydb_idempotency_entries` | Gauge | Quantidade de registros de idempotência |
+| `memorydb_idempotency_memory_used_bytes` | Gauge | Consumo lógico contabilizado pelo Executor de idempotência |
+
+As métricas de solicitações utilizam labels de baixa cardinalidade:
+
+- `operation`: `PING`, `GET`, `SET`, `DELETE` ou `UNKNOWN`;
+- `result`: `success` ou `error`, nas métricas de conclusão.
+
+Chaves, valores, `RequestID`, `OperationID` e identificadores de clientes não são utilizados como labels.
+
+#### Atualização das métricas
+
+As métricas de conexão e processamento são atualizadas por eventos emitidos pelo Server TCP e pelo Handler.
+
+As estatísticas de Storage e Idempotência são coletadas imediatamente no início do coletor e, posteriormente, a cada cinco segundos.
+
+O coletor utiliza as APIs públicas dos componentes para obter quantidade de entradas e consumo contabilizado, sem acessar diretamente suas estruturas internas.
+
+#### Semântica e limitações
+
+As métricas de memória do Storage, Idempotência e Processamento representam contabilização lógica dos respectivos componentes. Não representam heap Go, RSS, memória física ou consumo total do container.
+
+A implementação atual não expõe métricas específicas de heap, garbage collector, goroutines, CPU, RSS ou tráfego de rede. Também não implementa tracing distribuído ou exportação OpenTelemetry.
+
+A exposição Prometheus não altera a semântica das operações do protocolo e não introduz multiplexação, persistência ou mecanismos de retry.
 
 ## 9. Dimensionamento e aplicação de recursos
 
@@ -683,8 +785,10 @@ Consulte [Dimensionamento e detecção de recursos](./RECURSOS.md) para os prese
 | Timeouts de leitura e escrita TCP no servidor | Implementados e configuráveis; padrões de 30s e 10s, respectivamente |
 | Shutdown gracioso e forçado | Implementado; aguarda conexões ativas e força o fechamento quando o prazo expira |
 | Limite global de memória | Não implementado |
-| Logging operacional estruturado | Implementado com `log/slog`, JSON em stdout e classificação de falhas TCP; sem métricas, tracing ou exportação externa |
-| Métricas e tracing distribuído | Não implementados |
+| Logging operacional estruturado | Implementado com `log/slog`, JSON em stdout e classificação de falhas TCP; sem centralização externa |
+| Métricas Prometheus | Implementadas com registry privado, endpoint HTTP `/metrics` e métricas de requisições, conexões, processamento, Storage e Idempotência |
+| Tracing distribuído | Não implementado |
+| Métricas de runtime e processo | Não implementadas; não há coleta de heap, GC, goroutines, CPU ou RSS |
 
 ### 10.1 Idempotência e deduplicação
 
@@ -773,7 +877,9 @@ As evoluções abaixo exigem decisões de contrato e mudanças coordenadas entre
 |---|---|---|
 | Persistência | Storage e recuperação | Preservar dados após reinicialização |
 | TTL | Schema, modelo interno, Engine e Storage | Expirar entradas |
-| Observabilidade | Server, Handler e driver | Diagnosticar falhas e acompanhar operação |
+| Tracing distribuído | Server, Handler e instrumentação | Correlacionar operações e acompanhar o fluxo distribuído |
+| Métricas de runtime e processo | Server e instrumentação | Expor heap, GC, goroutines, CPU e RSS |
+| Centralização de logs | Logging e infraestrutura de observabilidade | Consolidar eventos operacionais em backend externo |
 | Multiplexação | Protocolo, Handler e driver | Permitir várias operações em andamento na mesma conexão |
 | Segurança | Server, transporte e autenticação | Proteger comunicação e acesso |
 | Escalabilidade | Storage, protocolo e coordenação | Suportar múltiplas instâncias e distribuição |

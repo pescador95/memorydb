@@ -4,7 +4,7 @@ Esta pasta reúne a documentação técnica, os requisitos e o manual de utiliza
 
 MemoryDB é um servidor chave-valor em memória, implementado em Go, com comunicação TCP e mensagens Protocol Buffers (Protobuf).
 
-O projeto separa armazenamento, execução de comandos, protocolo interno, serialização, transporte, controle de idempotência e drivers. Essa organização permite evoluir os componentes sem acoplar diretamente o núcleo do banco às tecnologias de comunicação.
+O projeto separa armazenamento, execução de comandos, protocolo interno, serialização, transporte, controle de idempotência, observabilidade e drivers. Essa organização permite evoluir os componentes sem acoplar diretamente o núcleo do banco às tecnologias de comunicação e monitoramento.
 
 ## 1. Estado atual
 
@@ -27,9 +27,17 @@ A implementação atual contempla:
 - Timeouts configuráveis de leitura e escrita no transporte TCP.
 - Encerramento gracioso do servidor, com fechamento forçado de conexões quando o prazo de shutdown expira.
 - Servidor HTTP de health separado do listener TCP, com `GET /livez` e `GET /readyz`.
+- Endpoint HTTP independente para exposição de métricas Prometheus.
+- Registro de métricas de solicitações, conexões, processamento, Storage e idempotência.
+- Interfaces de observação que mantêm Handler e servidor TCP desacoplados da implementação de métricas.
+- Coletor periódico de métricas de Storage e idempotência.
+- Registro Prometheus privado por instância do servidor.
+- Logging operacional estruturado em JSON, com `log/slog`, níveis configuráveis e saída em stdout.
+- Registro de eventos de inicialização, configuração de recursos, falhas de execução e encerramento.
+- Classificação e registro de falhas de processamento de conexões TCP por severidade.
 - Manifests Kubernetes com Deployment, Service e ConfigMap, incluindo startup, liveness e readiness probes.
 - Execução local em Kind com imagem container mínima, usuário não root e filesystem raiz somente leitura.
-- Workspace Go composto por módulos independentes.
+- Workspace Go composto por sete módulos independentes.
 - Idempotência server-side para operações SET e DELETE.
 - Identificação de operações por `OperationID` de 16 bytes.
 - Deduplicação de solicitações repetidas e reprodução de respostas.
@@ -38,9 +46,6 @@ A implementação atual contempla:
 - Dimensionamento de recursos por perfis `low`, `mid`, `high`, `auto` e `custom`.
 - Detecção de CPU e memória disponíveis no Linux (incluindo limites de cgroups v1/v2) e no Windows (recursos do host).
 - Limites lógicos configuráveis para Storage, idempotência, processamento, conexões, requisições em processamento e tamanho de frame.
-- Logging operacional estruturado em JSON, com `log/slog`, níveis configuráveis e saída em stdout.
-- Registro de eventos de inicialização, configuração de recursos, falhas de execução e encerramento.
-- Classificação e registro de falhas de processamento de conexões TCP por severidade.
 
 ### Limitações importantes
 
@@ -57,7 +62,11 @@ A implementação atual não possui:
 - Persistência dos registros de idempotência.
 - Replicação ou compartilhamento de registros de idempotência entre instâncias.
 - Garantia de execução exatamente uma vez.
-- Métricas, tracing distribuído, exportação OTLP e centralização integrada de telemetria.
+- Tracing distribuído.
+- Exportação OTLP.
+- Centralização integrada de logs e métricas.
+- Dashboards Grafana ou integração pronta com Loki e Tempo.
+- Métricas de runtime Go, heap, RSS ou consumo real do processo.
 - Limite rígido de memória do processo aplicado pelo runtime ou pelo sistema operacional.
 
 O campo `ttl_ms` existe no contrato Protobuf, mas valores positivos são rejeitados como funcionalidade não suportada.
@@ -74,15 +83,44 @@ O limite de conexões controla quantas conexões TCP simultâneas o servidor adm
 
 Os timeouts de leitura e escrita são aplicados às respectivas operações de I/O TCP. Eles não representam um prazo global de execução de uma operação de negócio.
 
-O servidor já produz logs operacionais estruturados em JSON por stdout. Essa funcionalidade não equivale a uma stack de observabilidade: não há atualmente métricas, tracing distribuído, exportação OTLP, integração com Prometheus/Loki/Tempo ou dashboards Grafana. Consulte o [manual](./usuario/MANUAL.md) para configurar `MEMORYDB_LOG_LEVEL`.
+### Logging e métricas
 
-O encerramento forçado fecha as conexões TCP ativas para interromper operações de I/O pendentes. Isso não constitui um mecanismo genérico de cancelamento de qualquer operação interna do servidor.
+O servidor produz logs operacionais estruturados em JSON por stdout, utilizando `log/slog`. O nível mínimo é configurado por `MEMORYDB_LOG_LEVEL`, com suporte a `DEBUG`, `INFO`, `WARN` e `ERROR`.
 
-O pacote `server/resources` calcula um orçamento lógico de memória para o processo e o divide entre Storage, idempotência, processamento e runtime. Os limites de Storage, idempotência e processamento são aplicados por contabilização lógica. A parcela de runtime não é aplicada por `GOMEMLIMIT` ou `debug.SetMemoryLimit`, e o orçamento total não é um limite rígido de heap ou RSS.
+As métricas são expostas separadamente por um servidor HTTP independente, utilizando Prometheus e um registry privado por instância. O endpoint padrão é `http://127.0.0.1:9090/metrics`.
 
-A capacidade de CPU também é detectada e validada para o dimensionamento, mas não altera `GOMAXPROCS` nem configura um limite de CPU no sistema operacional.
+A configuração é feita por `MEMORYDB_METRICS_ADDR`:
 
-**Segurança:** o servidor não deve ser exposto a redes não confiáveis sem mecanismos adicionais de proteção.
+- Padrão: `127.0.0.1:9090`.
+- Endereço diferente: altera o endereço de escuta do endpoint.
+- Valor vazio: desabilita o endpoint de métricas.
+
+A implementação registra 12 métricas:
+
+| Métrica | Informação observada |
+|---|---|
+| `memorydb_requests_received_total` | Solicitações recebidas |
+| `memorydb_requests_completed_total` | Solicitações concluídas |
+| `memorydb_request_duration_seconds` | Duração do processamento das solicitações |
+| `memorydb_active_connections` | Conexões TCP ativas |
+| `memorydb_rejected_connections_total` | Conexões rejeitadas |
+| `memorydb_in_flight_requests` | Requisições em processamento |
+| `memorydb_processing_memory_reserved_bytes` | Memória lógica reservada para processamento |
+| `memorydb_protocol_errors_total` | Erros de protocolo |
+| `memorydb_storage_entries` | Entradas existentes no Storage |
+| `memorydb_storage_memory_used_bytes` | Memória lógica contabilizada pelo Storage |
+| `memorydb_idempotency_entries` | Registros existentes no executor de idempotência |
+| `memorydb_idempotency_memory_used_bytes` | Memória lógica contabilizada pela idempotência |
+
+As métricas de solicitações utilizam rótulos de baixa cardinalidade para operação e resultado. Chaves, valores, `RequestID`, `OperationID` e identificadores de clientes não são utilizados como rótulos.
+
+O coletor atualiza as métricas de Storage e idempotência imediatamente na inicialização e, depois, em intervalos de cinco segundos.
+
+Os valores de memória publicados representam contabilização lógica dos componentes. Não equivalem ao heap, RSS ou consumo total do processo, do container ou do host. Também não existe aplicação de limite de memória do runtime por `GOMEMLIMIT` ou `debug.SetMemoryLimit`.
+
+O endpoint de métricas não possui TLS ou autenticação integrados. Deve ser protegido pela configuração de rede e infraestrutura do ambiente.
+
+Logging e métricas constituem recursos operacionais implementados, mas não uma stack completa de observabilidade. Não há tracing distribuído, exportação OTLP, centralização integrada ou dashboards prontos.
 
 ### Dimensionamento de recursos
 
@@ -148,7 +186,7 @@ O MemoryDB utiliza um workspace Go definido em `go.work`, composto por sete mód
 
 | Módulo | Caminho | Responsabilidade |
 |---|---|---|
-| Servidor | `server/` | Executável, Engine, interfaces internas, codec, handler TCP e integração com idempotência |
+| Servidor | `server/` | Executável, Engine, interfaces internas, codec, handler TCP, métricas e integração com idempotência |
 | Storage | `storage/go/` | Biblioteca independente de armazenamento em memória, com operações concorrentes de leitura, escrita e remoção |
 | Transporte TCP | `transport/tcp/go/` | Conexão TCP e framing, independentes da serialização |
 | Protocolo gerado | `protocol/generated/go/` | Tipos Go gerados a partir do schema Protobuf |
@@ -212,6 +250,16 @@ Essa separação modular não introduz uma fronteira de processo: a interação 
 
 A resposta percorre o caminho inverso até o cliente.
 
+### Observabilidade
+
+A implementação de métricas fica no módulo `server`, em `server/internal/metrics`.
+
+O Handler e o servidor TCP recebem implementações de interfaces de observação, sem depender diretamente do pacote Prometheus. O executável compõe as dependências e fornece a mesma instância de métricas aos observadores correspondentes.
+
+O coletor consulta Storage e o executor de idempotência para atualizar as métricas de entradas e memória lógica contabilizada. Essa coleta ocorre na inicialização e periodicamente.
+
+O endpoint HTTP de métricas é independente dos listeners TCP e de health. A exposição Prometheus não participa do caminho de execução de comandos entre cliente, Handler, Engine e Storage.
+
 ## 7. Idempotência
 
 O MemoryDB implementa idempotência server-side para SET e DELETE.
@@ -239,22 +287,50 @@ Para detalhes sobre o contrato, os estados, os erros e o comportamento em situa�
 
 ## 8. Validação técnica
 
-Em 27/11/2026, o pipeline então existente `./scripts/test.sh` foi executado no WSL Ubuntu e concluiu com sucesso todas as etapas: `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered`. Posteriormente, o ponto de entrada foi reorganizado para `bash scripts/test/local.sh all`; a referência acima registra o comando histórico efetivamente utilizado naquela data.
+Em 09/12/2026, a pipeline local completa foi executada a partir da raiz do repositório:
 
-Cobertura registrada nessa execução:
+```bash
+bash scripts/test/local.sh all
+```
 
-| Módulo | Cobertura |
+Todas as sete etapas foram concluídas com sucesso:
+
+| Etapa | Resultado |
+|---|---|
+| `format` | Aprovada |
+| `vet` | Aprovada |
+| `unit` | Aprovada |
+| `race` | Aprovada |
+| `build` | Aprovada |
+| `coverage` | Aprovada |
+| `uncovered` | Aprovada |
+
+A execução percorreu os sete módulos Go do workspace.
+
+### 8.1. Cobertura registrada
+
+| Módulo | Cobertura agregada |
 |---|---:|
-| `api` | 97,6% |
-| `drivers/go` | 95,3% |
-| `protocol/generated/go` | 0,0% (código gerado, sem testes próprios) |
-| `server` | 95,1% |
+| `api` | 96,6% |
+| `drivers/go` | 66,1% |
+| `protocol/generated/go` | 0,0% |
+| `server` | 91,2% |
 | `shared` | 100,0% |
-| `transport/tcp/go` | 98,3% |
-| `storage/go` | 98,2% |
+| `transport/tcp/go` | 97,8% |
+| `storage/go` | 96,9% |
 
-No módulo `server`, o pacote `server/resources` apresentou 96,3% de cobertura. Esses percentuais são evidências da execução informada em 27/11/2026, não garantias para alterações futuras. O detalhamento está no [Guia de testes](./tecnica/TESTES.md).
+Os percentuais representam a cobertura agregada dos módulos na execução indicada.
 
+Há duas particularidades importantes:
+
+- No módulo `drivers/go`, o pacote da biblioteca cliente apresentou 94,3% de cobertura. O agregado do módulo é 66,1% porque inclui os executáveis auxiliares `cmd/k8s-shutdown-client` e `cmd/observability-smoke`, que não possuem testes próprios.
+- No módulo `protocol/generated/go`, o percentual de 0,0% corresponde aos tipos Protobuf gerados, sem testes próprios. Isso não significa ausência de testes dos fluxos que utilizam o protocolo.
+
+No módulo `server`, não há arquivos inteiros sem cobertura, embora existam blocos parcialmente não executados. Os relatórios detalhados por arquivo e os blocos não cobertos são gerados em `coverage/`.
+
+Esses percentuais são evidências da execução informada em 09/12/2026, não garantias para alterações futuras.
+
+### 8.2. Escopo dos testes
 
 O projeto possui testes automatizados para os principais componentes e fluxos:
 
@@ -275,26 +351,20 @@ O projeto possui testes automatizados para os principais componentes e fluxos:
 - Dimensionamento por perfis e detecção de recursos no Linux/Windows.
 - Testes de parsing de configuração, cgroups, limites herdados, valores ilimitados e validação de orçamentos.
 - Encerramento gracioso e forçado do servidor.
+- Criação do logger, níveis e saída estruturada.
+- Registro e classificação de falhas do servidor TCP.
+- Métricas de solicitações, conexões, processamento, Storage e idempotência.
+- Coleta e atualização das métricas.
 
-Os procedimentos reproduzíveis de validação estão centralizados nos scripts de `scripts/test/` e documentados no [Guia de testes](./tecnica/TESTES.md). Os resultados históricos abaixo registram execuções realizadas naquele momento e não substituem uma nova execução após alterações no código.
+Os procedimentos reproduzíveis de validação estão centralizados nos scripts de `scripts/test/` e documentados no [Guia de testes](./tecnica/TESTES.md).
 
-### Evidências registradas
+### 8.3. Integração Kubernetes
 
-Na validação registrada em 15/11/2026, foram executados testes com detector de condições de corrida e análise estática nos módulos do workspace:
+A validação Kubernetes utiliza um cluster local Kind e contempla verificações de pré-requisitos, cluster, imagem, deploy, smoke tests, readiness, liveness, shutdown e resiliência.
 
-| Módulo | Testes com `-race` | `go vet` |
-|---|---|---|
-| `protocol/generated/go` | Aprovado — sem testes próprios | Aprovado |
-| `transport/tcp/go` | Aprovado | Aprovado |
-| `drivers/go` | Aprovado | Aprovado |
-| `server` | Aprovado | Aprovado |
-| `api` | Aprovado — sem testes próprios | Aprovado |
+Esses testes complementam a validação dos módulos Go, verificando o comportamento integrado da aplicação no ambiente Kubernetes. A pipeline completa altera o cluster e exclui Pods durante as etapas de shutdown e resiliência; deve ser executada somente em ambiente de teste.
 
-Em validações posteriores, foram registrados testes, análise estática e compilação dos módulos. Também foram executadas rodadas repetidas com o detector de condições de corrida, incluindo `go test -race -count=20 ./...` nos módulos aplicáveis.
-
-Também foi registrada validação manual ponta a ponta envolvendo conexão TCP, PING, SET, GET e DELETE.
-
-**Atenção:** os resultados acima representam execuções registradas nas respectivas datas. A validação completa de 15/11 não substitui uma nova execução integral de todos os módulos após alterações posteriores. Consulte os testes e o histórico de validação antes de afirmar que uma revisão específica está integralmente validada.
+Consulte o [Guia de testes](./tecnica/TESTES.md) para os comandos, critérios e limitações de cada etapa.
 
 ## 9. Documentação e manutenção
 
@@ -307,7 +377,8 @@ Ao alterar o projeto:
 3. Atualize os requisitos quando houver mudança de comportamento ou de critérios de aceite.
 4. Atualize o manual quando houver mudança de instalação, configuração, utilização ou tratamento de erros.
 5. Atualize o roadmap quando prioridades, etapas ou objetivos planejados forem modificados.
-6. Registre evidências de testes com os comandos efetivamente executados e seus resultados.
+6. Atualize o guia de testes quando scripts, etapas, critérios ou resultados documentados forem alterados.
+7. Registre evidências de testes com os comandos efetivamente executados e seus resultados.
 
 Distinga sempre:
 

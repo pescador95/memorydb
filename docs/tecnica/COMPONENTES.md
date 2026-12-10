@@ -32,6 +32,8 @@ As descrições refletem a implementação conhecida do projeto. Funcionalidades
 | Schema Protobuf | `protocol/proto/memorydb/v1/memorydb.proto` | Definir o contrato externo de comunicação |
 | Cliente de demonstração | `api/client` | Demonstrar o consumo do driver Go |
 | Configuração do cliente de demonstração | `api/client/internal/config` | Carregar e validar as configurações utilizadas pelo executável cliente |
+| Métricas Prometheus | `server/internal/metrics` | Instrumentar eventos operacionais, coletar estatísticas e expor métricas por HTTP |
+| Servidor HTTP de health | `server/internal/health` | Expor endpoints de liveness e readiness |
 
 O workspace da raiz coordena sete módulos Go independentes:
 
@@ -55,17 +57,18 @@ O Storage possui seu próprio `go.mod` e pode ser reutilizado como biblioteca Go
 
 O ponto de entrada chama `run()`. A função `run`:
 
-1. Cria um logger JSON de fallback em nível `INFO`, para permitir o registro de falhas anteriores ao carregamento da configuração.
-2. Carrega a configuração operacional e a configuração de recursos; em seguida, configura o logger com o nível de `MEMORYDB_LOG_LEVEL`.
+1. Cria um logger JSON de fallback em nível INFO, para permitir o registro de falhas anteriores ao carregamento da configuração.
+2. Carrega a configuração operacional e a configuração de recursos; em seguida, configura o logger com o nível de MEMORYDB_LOG_LEVEL.
 3. Valida os recursos calculados e os limites dos frames Protobuf.
 4. Registra o perfil, os orçamentos e os limites operacionais carregados.
 5. Instancia Storage, Executor de idempotência, codec Protobuf e Engine.
-6. Cria o Handler, injetando Engine, Codec, Executor e os limites de processamento.
-7. Cria os listeners TCP e HTTP de health e os respectivos servidores.
-8. Injeta o logger no servidor TCP por meio de `tcp.ServerConfig.Logger`.
-9. Registra o contexto de sinais para `SIGINT` e `SIGTERM` e inicia os dois métodos `Serve()` em goroutines.
-10. Aguarda o encerramento de um servidor ou um sinal do sistema operacional.
-11. Solicita o encerramento dos servidores utilizando o timeout configurado e registra o resultado.
+6. Quando as métricas estão habilitadas, cria a instância de métricas Prometheus e o coletor de estatísticas de Storage e Idempotência.
+7. Cria o Handler, injetando Engine, Codec, Executor, limites de processamento e, quando habilitado, o observador de métricas.
+8. Cria os listeners TCP e HTTP de health e, quando habilitado, o listener HTTP de métricas.
+9. Cria os respectivos servidores e injeta o logger e o observador de métricas no servidor TCP.
+10. Registra o contexto de sinais para SIGINT e SIGTERM, inicia o coletor quando habilitado e inicia os servidores em goroutines.
+11. Aguarda o encerramento de um servidor ou um sinal do sistema operacional.
+12. Coordena o encerramento dos servidores, interrompendo primeiro o TCP, depois o coletor e, por último, os servidores HTTP.
 
 Sinais tratados:
 
@@ -81,6 +84,8 @@ As configurações específicas do servidor são carregadas por `server/internal
 | Variável | Padrão | Descrição |
 |---|---:|---|
 | `MEMORYDB_ADDR` | `:6380` | Endereço TCP no qual o servidor escuta |
+| `MEMORYDB_HEALTH_ADDR` | `:8081` | Endereço HTTP para os endpoints de health |
+| `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` | Endereço HTTP para exposição das métricas Prometheus; valor vazio desabilita as métricas |
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Prazo da tentativa de encerramento gracioso antes do fechamento forçado das conexões restantes |
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de leitura de cada frame recebido pelo Handler |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de escrita de cada resposta enviada pelo Handler |
@@ -88,7 +93,7 @@ As configurações específicas do servidor são carregadas por `server/internal
 
 Os limites de conexões, idempotência, processamento e tamanho de frame agora fazem parte da configuração de recursos carregada por `server/resources`. Seus valores dependem do perfil selecionado e podem receber overrides por variáveis de ambiente. Consulte [Dimensionamento e detecção de recursos](./RECURSOS.md).
 
-Variáveis ausentes ou vazias utilizam os valores padrão. Valores explicitamente informados, mas inválidos, fazem o carregamento da configuração retornar erro e impedem a inicialização normal do servidor.
+Variáveis ausentes utilizam os valores padrão. Variáveis explicitamente vazias também utilizam o padrão, exceto `MEMORYDB_METRICS_ADDR`, cujo valor vazio desabilita a exposição de métricas.
 
 As configurações de duração utilizam o formato aceito por `time.ParseDuration`. Os valores de duração e capacidade precisam ser positivos. `MEMORYDB_LOG_LEVEL` é interpretada sem diferenciar maiúsculas de minúsculas; valor fora dos quatro níveis aceitos impede o startup.
 
@@ -115,9 +120,70 @@ O executável registra configuração de recursos, endereços dos servidores ini
 
 O Handler retorna erros tipados internamente com categoria de severidade e operação. O Server registra erros classificados com a mensagem `TCP connection processing failed` e os atributos `operation` e `error`. O Handler não depende diretamente do logger. Erros de I/O de nível `DEBUG` decorrentes do shutdown são suprimidos para evitar ruído; `WARN` e `ERROR` continuam visíveis.
 
-Não há logging por comando (`GET`, `SET`, `DELETE` ou `PING`), nem registro de chaves, valores ou payloads. O componente não exporta telemetria e não implementa métricas ou tracing.
+O componente de logging é responsável exclusivamente pela configuração e emissão dos logs operacionais. Não implementa métricas Prometheus nem tracing distribuído. A instrumentação Prometheus é disponibilizada separadamente pelo pacote `server/internal/metrics`, enquanto tracing distribuído permanece como evolução futura.
 
-### 3.4 Pacote público de recursos
+### 3.4 Métricas Prometheus
+
+**Localização:** `server/internal/metrics/`
+
+**Responsabilidade:** instrumentar eventos operacionais, coletar estatísticas de Storage e Idempotência e expor métricas no formato Prometheus por HTTP.
+
+O pacote mantém três componentes principais:
+
+| Componente | Responsabilidade |
+|---|---|
+| `Metrics` | Manter o registry privado e registrar os valores das métricas |
+| `Collector` | Consultar periodicamente as estatísticas de Storage e Idempotência |
+| `Server` | Expor as métricas por meio do endpoint HTTP `/metrics` |
+
+Cada instância de `Metrics` cria seu próprio `prometheus.Registry`, sem utilizar o registry global da biblioteca.
+
+#### Métricas expostas
+
+| Métrica | Tipo | Informação |
+|---|---|---|
+| `memorydb_requests_received_total` | Counter | Solicitações recebidas e decodificadas |
+| `memorydb_requests_completed_total` | Counter | Respostas transmitidas com sucesso |
+| `memorydb_request_duration_seconds` | Histogram | Duração do processamento e transmissão |
+| `memorydb_active_connections` | Gauge | Conexões TCP ativas |
+| `memorydb_rejected_connections_total` | Counter | Conexões rejeitadas pelo limite configurado |
+| `memorydb_in_flight_requests` | Gauge | Requisições em processamento |
+| `memorydb_processing_memory_reserved_bytes` | Gauge | Memória lógica reservada para processamento |
+| `memorydb_protocol_errors_total` | Counter | Erros de leitura de frames e decodificação |
+| `memorydb_storage_entries` | Gauge | Quantidade de entradas no Storage |
+| `memorydb_storage_memory_used_bytes` | Gauge | Memória lógica contabilizada pelo Storage |
+| `memorydb_idempotency_entries` | Gauge | Quantidade de registros de idempotência |
+| `memorydb_idempotency_memory_used_bytes` | Gauge | Memória lógica contabilizada pela Idempotência |
+
+As métricas de requisições utilizam labels de operação (`PING`, `GET`, `SET`, `DELETE` e `UNKNOWN`) e, no contador de respostas, de resultado (`success` e `error`).
+
+Os labels são normalizados para manter cardinalidade limitada. Chaves, valores, identificadores de solicitação, identificadores de operação e outras informações individuais não são utilizados como labels.
+
+Uma solicitação é contabilizada como recebida depois da leitura completa do frame e da decodificação Protobuf. Uma resposta é contabilizada como concluída somente quando sua transmissão é realizada com sucesso. A duração considera o processamento e a transmissão da resposta, inclusive nos fluxos que terminam em erro.
+
+#### Coleta periódica
+
+O `Collector` recebe fontes de estatísticas por interfaces, sem depender diretamente das implementações concretas de Storage e Idempotência.
+
+A coleta ocorre imediatamente no início de `Run()` e, posteriormente, a cada cinco segundos na composição atual do executável.
+
+A coleta atualiza a quantidade de entradas e a memória lógica contabilizada pelos dois componentes.
+
+#### Integração com o servidor
+
+O executável cria a instância de métricas somente quando `MEMORYDB_METRICS_ADDR` está habilitada.
+
+A mesma instância é injetada nos observadores do Handler e do Server TCP. Dessa forma, o transporte não depende diretamente da biblioteca Prometheus.
+
+O endpoint HTTP `/metrics` é disponibilizado pelo servidor do pacote. O endereço padrão é `127.0.0.1:9090`; um valor vazio em `MEMORYDB_METRICS_ADDR` desabilita a exposição.
+
+O endpoint não possui autenticação ou TLS próprios. Para permitir scraping externo, é necessário configurar explicitamente um endereço de escuta acessível pela infraestrutura de monitoramento.
+
+As métricas de Storage, Idempotência e Processamento representam contabilizações lógicas dos componentes. Não representam heap, RSS, consumo real de memória do processo ou métricas internas do runtime Go.
+
+Tracing distribuído e métricas de runtime e processo permanecem fora da implementação atual.
+
+### 3.5 Pacote público de recursos
 
 **Localização:** `server/resources/`
 
@@ -155,7 +221,10 @@ A construção com configuração explícita utiliza:
 
 `NewServerWithConfig(listener, handler, config)`
 
-A configuração é representada por `ServerConfig`. O campo `Logger` é opcional; quando fornecido, permite que o Server registre erros classificados pelo Handler. A implementação do Handler não depende de `slog`.
+A configuração é representada por `ServerConfig`. Os campos `Logger` e `Observer` são opcionais:
+
+- `Logger`, quando fornecido, permite que o Server registre erros classificados pelo Handler. A implementação do Handler não depende de `slog`.
+- `Observer`, quando fornecido, permite que o Server publique eventos de instrumentação por meio da interface `ServerObserver`, sem depender diretamente de uma implementação específica de métricas ou observabilidade.
 
 ```go
 import "log/slog"
@@ -163,6 +232,7 @@ import "log/slog"
 type ServerConfig struct {
     MaxConnections int
     Logger         *slog.Logger
+    Observer       ServerObserver
 }
 ```
 
@@ -172,9 +242,15 @@ Os construtores recebem:
 - `handler`: instância de `Handler` responsável pelo processamento das conexões;
 - `config`: configuração explícita do servidor, utilizada por `NewServerWithConfig`.
 
-`NewServer` utiliza o valor padrão de `DefaultServerMaxConnections`, definido em `shared/config`.
+`NewServer` utiliza os valores padrão, incluindo `DefaultServerMaxConnections`, definido em `shared/config`.
 
-`NewServerWithConfig` permite configurar explicitamente `MaxConnections`, que representa o limite de conexões TCP simultâneas admitidas, e `Logger`, que habilita o registro estruturado dos erros classificados pelo Handler. Quando `Logger` é `nil`, o Server não emite esses registros.
+`NewServerWithConfig` permite configurar explicitamente:
+
+- `MaxConnections`: limite de conexões TCP simultâneas admitidas;
+- `Logger`: habilita o registro estruturado dos erros classificados pelo Handler. Quando `nil`, o Server não emite esses registros;
+- `Observer`: recebe os eventos de instrumentação do servidor. Quando `nil`, o Server opera sem publicar esses eventos.
+
+A interface `ServerObserver` desacopla a instrumentação da implementação do servidor, permitindo integrar métricas ou outros mecanismos de observabilidade sem introduzir dependência direta dessas implementações no pacote TCP.
 
 Os construtores verificam se o listener e o Handler recebidos são `nil`. Essa verificação não detecta uma implementação de `net.Listener` que contenha um ponteiro tipado nulo.
 
@@ -197,16 +273,11 @@ Os construtores verificam se o listener e o Handler recebidos são `nil`. Essa v
 
 Se a aceitação falhar durante o encerramento, o método retorna normalmente. Se falhar fora do encerramento, retorna um erro contextualizado.
 
-O erro retornado por `Handler.Handle` é atualmente descartado pela goroutine:
+A goroutine responsável por cada conexão delega o processamento ao método Handler.Handle. Quando o Handler retorna um erro classificado, o Server o encaminha para logConnectionError, que utiliza o logger opcional injetado em ServerConfig.
 
-```go
-go func() {
-    defer s.connections.Done()
-    _ = s.handler.Handle(conn)
-}()
-```
+O registro inclui a operação, a causa do erro e o nível de severidade definido pela classificação do Handler. Erros de I/O classificados como DEBUG são suprimidos durante o shutdown para evitar ruído operacional. Erros classificados como WARN ou ERROR continuam sendo registrados.
 
-Consequentemente, falhas individuais de processamento não são propagadas pelo `Serve()` nem registradas nesse ponto.
+Essas falhas são registradas individualmente e não são propagadas como falhas do loop de aceitação de novas conexões.
 
 ### 4.3 Método `Shutdown`
 
@@ -214,16 +285,17 @@ Consequentemente, falhas individuais de processamento não são propagadas pelo 
 
 1. Marca o servidor como encerrando.
 2. Fecha o listener TCP, impedindo novas admissões.
-3. Aguarda as conexões ativas terminarem normalmente.
-4. Se o contexto expirar, fecha as conexões ainda ativas.
-5. Aguarda a conclusão das goroutines responsáveis pelas conexões.
-6. Retorna o erro do contexto, preservando eventual erro no fechamento do listener.
+3. Aguarda a conclusão das conexões ativas enquanto o contexto permanecer válido.
+4. Se todas as conexões terminarem, retorna preservando eventual erro no fechamento do listener.
+5. Se o contexto expirar, fecha as conexões ainda ativas e retorna o erro do contexto, preservando eventual erro no fechamento do listener.
 
 O método trata `net.ErrClosed` como fechamento já realizado.
 
 O encerramento possui duas etapas: tentativa graciosa e fechamento forçado das conexões restantes após a expiração do contexto.
 
-O fechamento forçado interrompe operações de rede bloqueadas pela conexão TCP. Não representa cancelamento genérico de qualquer operação executada pelo Handler.
+Quando ocorre o fechamento forçado, o método não aguarda a conclusão das goroutines dos Handlers. O fechamento interrompe operações de rede bloqueadas, mas não representa cancelamento genérico de qualquer operação executada internamente.
+
+O estado do servidor permanece `STOPPING` enquanto o loop de aceitação ou as conexões ativas ainda não tiverem terminado. A transição para `STOPPED` ocorre quando essas atividades forem concluídas.
 
 ### 4.4 Concorrência
 
@@ -264,6 +336,7 @@ type HandlerConfig struct {
     MaxInFlightRequests    int
     MaxFramePayloadSize    int64
     ProcessingMemoryBudget int64
+    Observer               HandlerObserver
 }
 ```
 
@@ -913,7 +986,7 @@ A extração para um módulo independente representa uma separação de módulos
 - Sem persistência.
 - Sem expiração.
 - Sem replicação.
-- Sem limite de memória configurável identificado.
+- `New()` cria uma instância sem limites explícitos. O construtor `NewWithConfig()` permite configurar limites lógicos de entradas, memória contabilizada, tamanho de chave e tamanho de valor. Esses limites não representam o consumo real de heap ou RSS.
 - Sem política de eviction identificada.
 - Os registros de idempotência não são armazenados neste componente.
 
@@ -1181,7 +1254,7 @@ Para `SET`, isso inclui:
 
 - a mesma chave;
 - o mesmo valor;
-- o mesmo TTL.
+- o mesmo TTL efetivamente enviado no protocolo. Na API atual do driver Go, o TTL não é configurável e permanece com o valor padrão.
 
 Para `DELETE`, inclui a mesma chave.
 
@@ -1275,7 +1348,7 @@ O endereço do cliente é independente do endereço de escuta do servidor. Porta
 
 ## 16. Testes por componente
 
-Os testes automatizados são executados por meio dos scripts centralizados em `scripts/test/`. O repositório possui sete módulos Go, e o pipeline percorre os módulos configurados no workspace.
+Os testes automatizados são executados por meio dos scripts centralizados em `scripts/test/`. O repositório possui sete módulos Go, e o pipeline percorre os sete módulos configurados no workspace.
 
 Os procedimentos de execução, os comandos disponíveis, os critérios de validação e os relatórios de cobertura estão descritos no [Guia de testes](./TESTES.md).
 
@@ -1298,6 +1371,9 @@ Os testes estão distribuídos junto aos módulos e pacotes.
 | Logging do executável | `server/cmd/memorydb/main_logging_test.go` | Registros JSON para falhas de configuração, término inesperado e falhas de shutdown |
 | Logger | `server/internal/logging/logger_test.go` | Parse de níveis, formato JSON, origem do registro e filtragem por severidade |
 | Integração | `server/internal/integration/server_test.go` | Comunicação entre driver e servidor |
+| Métricas Prometheus | `server/internal/metrics/metrics_test.go` | Registro, normalização de labels, valores, registry independente e exposição HTTP |
+| Coletor de métricas | `server/internal/metrics/collector_test.go` | Validação de dependências, coleta inicial, atualização periódica e cancelamento |
+| Servidor de métricas | `server/internal/metrics/server_test.go` | Validação de dependências, endpoint `/metrics` e encerramento HTTP |
 
 ### 16.1 Testes do Executor de idempotência
 
@@ -1386,20 +1462,22 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 | Ponto | Situação observada | Consequência |
 |---|---|---|
 | Erros do Handler | Erros classificados de `Handler.Handle` são registrados pelo Server | Falhas de conexão são observáveis em logs estruturados; não são propagadas como falha do loop de aceitação |
-| Shutdown | Fechamento forçado das conexões restantes quando o contexto expira | O método ainda aguarda a conclusão das goroutines dos handlers após fechar as conexões |
+| Shutdown | Fechamento forçado das conexões restantes quando o contexto expira | O método retorna sem aguardar as goroutines dos Handlers; elas podem terminar posteriormente, e o estado permanece STOPPING até a conclusão |
 | Storage | Implementação atual em memória, consumida pelo Engine por interface | A implementação pode ser substituída, mas os dados não são persistidos |
 | TTL | Campo existe no schema, mas TTL positivo é rejeitado | Não há expiração de entradas |
 | Idempotência | Registros mantidos somente em memória | A garantia não sobrevive à reinicialização |
 | Capacidade | 100.000 registros no perfil `mid`, configurável por perfil/override | Novas operações podem ser rejeitadas quando a capacidade está esgotada |
 | Retenção | Padrão de 24 horas após a conclusão, configurável | Após a expiração, o identificador pode deixar de ser reconhecido |
 | Multiplexação | Driver serializa operações por conexão | Uma operação por vez em cada conexão |
-| Logging | Logs JSON com `slog`, níveis configuráveis e erros TCP classificados | Não há exportação externa, métricas ou tracing distribuído |
+| Logging | Logs JSON com slog, níveis configuráveis e erros TCP classificados | Não há centralização externa nem tracing distribuído |
 | Timeouts de I/O | Read e write deadlines configuráveis no Handler | Operações de leitura e escrita possuem prazos individuais; não há timeout global de execução do comando |
 | Distribuição | Executor e Storage são locais à instância | Não há coordenação entre processos ou instâncias |
 | Limite de conexões | Limite configurável de conexões TCP simultâneas | Conexões excedentes são fechadas; não há controle de admissão baseado em carga ou consumo de recursos |
 | Orçamento do processo | É calculado e dividido entre Storage, Idempotência, Processamento e Runtime | Não é um limite rígido de heap ou RSS; a parcela Runtime não é aplicada por `GOMEMLIMIT` |
 | CPU | Capacidade detectada/configurada e validada | Não altera `GOMAXPROCS` nem configura limite do sistema operacional |
 | Detecção Windows | Consulta CPU e memória disponíveis no host | Não consulta limites de Windows Job Objects |
+| Métricas Prometheus | Instrumentação de requisições, conexões, processamento, Storage e Idempotência | Não há métricas específicas de runtime, heap, GC, goroutines, CPU ou RSS |
+| Exposição de métricas | Endpoint HTTP `/metrics`, com registry privado por instância | Não possui autenticação ou TLS próprios; utiliza loopback por padrão |
 
 ## 18. Evoluções que envolvem múltiplos componentes
 
@@ -1407,7 +1485,9 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 |---|---|---|
 | Persistência | Storage e recuperação | Preservação de dados após reinicialização |
 | TTL | Schema, modelo interno, Engine e Storage | Expiração de entradas |
-| Observabilidade | Server, Handler e driver | Evoluir logs operacionais para métricas, tracing e exportação/centralização |
+| Tracing distribuído | Server, Handler e instrumentação | Correlacionar operações e acompanhar fluxos de execução distribuídos |
+| Métricas de runtime e processo | Server e instrumentação | Expor heap, GC, goroutines, CPU e RSS |
+| Centralização de logs | Logging e infraestrutura de observabilidade | Consolidar eventos operacionais em backend externo |
 | Multiplexação | Protocolo, Handler e driver | Operações simultâneas na mesma conexão |
 | Segurança | Server, transporte e autenticação | Proteção da comunicação e do acesso |
 | Escalabilidade | Storage, protocolo e coordenação | Suporte a múltiplas instâncias e distribuição |

@@ -23,6 +23,7 @@ A implementação atual oferece:
 - Deduplicação de operações e reprodução de respostas enquanto os registros estão retidos.
 - Tratamento de erros de aplicação, falhas de comunicação e resultados indeterminados.
 - Logs operacionais estruturados em JSON, enviados para stdout, com nível configurável.
+- Métricas operacionais no formato Prometheus, disponibilizadas por um servidor HTTP independente.
 
 O armazenamento e os registros de idempotência são exclusivamente em memória. Os dados e o histórico de operações são perdidos quando o processo do servidor termina ou é reiniciado.
 
@@ -30,11 +31,12 @@ O armazenamento e os registros de idempotência são exclusivamente em memória.
 
 Para executar o projeto localmente:
 
-- Go 1.27.0.
+- Go 1.27.4.
 - Repositório MemoryDB clonado.
 - Workspace Go disponível no arquivo `go.work` da raiz.
 - Porta TCP disponível para o servidor, por padrão `6380`.
 - Utilitários de linha de comando utilizados pelos scripts, como `find`, `xargs`, `awk`, `sort`, `tail`, `mktemp` e `rm`.
+- Bash disponível para executar os scripts de validação.
 
 O projeto é organizado em módulos Go independentes. A raiz do repositório contém um workspace Go, mas não é, por si só, um módulo Go. Por isso, os comandos de execução e validação devem ser realizados no módulo correspondente.
 
@@ -93,12 +95,18 @@ O servidor carrega a configuração de recursos durante o startup. O perfil padr
 | Variável | Padrão | Descrição |
 |---|---:|---|
 | `MEMORYDB_ADDR` | `:6380` | Endereço TCP no qual o servidor escuta |
+| `MEMORYDB_HEALTH_ADDR` | `:8081` | Endereço do servidor HTTP de health |
+| `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` | Endereço do servidor HTTP de métricas Prometheus |
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Prazo para encerramento do servidor |
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de cada operação de leitura TCP |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de cada operação de escrita TCP |
 | `MEMORYDB_LOG_LEVEL` | `INFO` | Severidade mínima dos logs: `DEBUG`, `INFO`, `WARN` ou `ERROR` |
 
 Os timeouts de leitura e escrita são aplicados individualmente às operações de I/O. Eles não representam um prazo global para toda a conexão ou execução do comando. O limite de requisições em processamento é compartilhado pelo Handler entre as conexões do servidor, não sendo um limite independente por conexão.
+
+O endereço HTTP de health disponibiliza os endpoints `/livez` e `/readyz`. O endereço de métricas disponibiliza o endpoint `/metrics`.
+
+Configurar `MEMORYDB_METRICS_ADDR` com valor vazio desabilita o servidor HTTP de métricas.
 
 #### Logging operacional
 
@@ -119,7 +127,78 @@ go run ./cmd/memorydb
 
 Os eventos incluem configuração de recursos, inicialização dos listeners, solicitação e conclusão do shutdown, falhas de inicialização/execução e erros classificados no processamento das conexões TCP. O nível `DEBUG` pode gerar mais eventos de falhas de I/O e limites de admissão. Durante o shutdown, erros de I/O classificados como `DEBUG` são suprimidos para evitar ruído; eventos `WARN` e `ERROR` permanecem registrados.
 
-Os logs não incluem valores de chaves, valores armazenados ou payloads das requisições. O MemoryDB não registra individualmente cada comando. A saída é local em stdout: a coleta, rotação, retenção e envio a um backend devem ser providenciados pelo ambiente de execução. Não há integração nativa nesta etapa com Prometheus, Loki, Tempo, Grafana, OpenTelemetry Collector ou OTLP.
+Os logs não incluem valores de chaves, valores armazenados ou payloads das requisições. O MemoryDB não registra individualmente cada comando.
+
+A saída é local em stdout: a coleta, rotação, retenção e envio a um backend devem ser providenciados pelo ambiente de execução. Não há integração nativa nesta etapa com Loki, Tempo, Grafana, OpenTelemetry Collector ou OTLP.
+
+#### Métricas Prometheus
+
+O MemoryDB disponibiliza métricas operacionais no formato Prometheus por meio de um servidor HTTP independente do transporte TCP e do servidor HTTP de health.
+
+A configuração é realizada pela variável:
+
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` | Endereço no qual o servidor HTTP de métricas escuta |
+
+O endpoint de exposição é:
+
+```text
+/metrics
+```
+
+Exemplo de consulta local:
+
+```bash
+curl http://127.0.0.1:9090/metrics
+```
+
+O servidor utiliza um registry Prometheus próprio por instância. A coleta inicial dos indicadores de Storage e idempotência ocorre durante a inicialização do coletor, com atualização periódica a cada cinco segundos.
+
+As métricas disponíveis são:
+
+| Métrica | Finalidade |
+|---|---|
+| `memorydb_requests_received_total` | Total de requisições recebidas |
+| `memorydb_requests_completed_total` | Total de requisições concluídas |
+| `memorydb_request_duration_seconds` | Duração das requisições |
+| `memorydb_active_connections` | Quantidade de conexões TCP ativas |
+| `memorydb_rejected_connections_total` | Total de conexões rejeitadas |
+| `memorydb_in_flight_requests` | Quantidade de requisições em processamento |
+| `memorydb_processing_memory_reserved_bytes` | Memória lógica reservada para processamento |
+| `memorydb_protocol_errors_total` | Total de erros de protocolo |
+| `memorydb_storage_entries` | Quantidade de entradas no Storage |
+| `memorydb_storage_memory_used_bytes` | Memória lógica contabilizada pelo Storage |
+| `memorydb_idempotency_entries` | Quantidade de registros de idempotência |
+| `memorydb_idempotency_memory_used_bytes` | Memória lógica contabilizada pela idempotência |
+
+Os indicadores de requisições e conexões são atualizados pelos componentes de processamento e transporte. Os indicadores de Storage e idempotência são coletados periodicamente a partir dos respectivos componentes.
+
+As métricas utilizam labels de baixa cardinalidade, limitados a informações operacionais como operação (`PING`, `GET`, `SET`, `DELETE` ou `UNKNOWN`) e resultado (`success` ou `error`), conforme aplicável.
+
+Não são utilizados como labels valores de chaves, valores armazenados, `RequestID`, `OperationID` ou identificadores de clientes. Isso evita a criação de séries temporais com cardinalidade elevada ou informações de negócio.
+
+As métricas de memória representam contabilização lógica dos componentes. Elas não medem diretamente o heap Go, RSS ou consumo real de memória do processo ou container. Portanto, não devem ser interpretadas como indicadores de memória física ou virtual efetivamente utilizada.
+
+O endpoint não possui autenticação ou TLS nativos. Por padrão, escuta em `127.0.0.1:9090`, limitando o acesso ao loopback do ambiente em que o servidor está executando. Para disponibilizá-lo externamente, o operador deve configurar explicitamente o endereço e proteger a exposição na infraestrutura.
+
+Valor vazio em `MEMORYDB_METRICS_ADDR` desabilita o servidor HTTP de métricas.
+
+Exemplo Linux:
+
+```bash
+MEMORYDB_METRICS_ADDR=127.0.0.1:9090 \
+go run ./cmd/memorydb
+```
+
+Exemplo PowerShell:
+
+```powershell
+$env:MEMORYDB_METRICS_ADDR = "127.0.0.1:9090"
+go run ./cmd/memorydb
+```
+
+As métricas não substituem logs. As métricas apresentam séries temporais agregadas; os logs registram eventos operacionais estruturados. O MemoryDB ainda não oferece dashboards, regras de alerta ou integração automática com uma instalação externa do Prometheus.
 
 #### Perfil e limites de recursos
 
@@ -186,6 +265,7 @@ Se `MEMORYDB_IDEMPOTENCY_MAX_ENTRIES` e `MEMORYDB_IDEMPOTENCY_CAPACITY` forem in
 Os overrides são validados em conjunto. Uma configuração inválida — por exemplo, orçamentos que não somam o orçamento total do processo, valores não positivos ou valor máximo maior que o payload máximo do frame — impede a inicialização.
 
 A detecção de recursos varia por sistema operacional:
+
 - Linux: CPU e memória do host, com limites aplicáveis de cgroups v1/v2;
 - Windows: CPU e memória disponíveis no host; limites de Windows Job Objects ainda não são consultados;
 - outras plataformas: detecção não implementada.
@@ -200,15 +280,15 @@ Remove-Item Env:MEMORYDB_ADDR
 
 As configurações e seus valores padrão são implementados em `server/internal/config` e `shared/config`.
 
-**Segurança:** o servidor não possui autenticação, autorização ou TLS. Escutar em todas as interfaces pode permitir que outros equipamentos alcancem o serviço, dependendo da configuração da rede e do firewall. Não exponha o MemoryDB a redes não confiáveis.
+**Segurança:** o servidor não possui autenticação, autorização ou TLS. Escutar em todas as interfaces pode permitir que outros equipamentos alcancem o serviço, dependendo da configuração da rede e do firewall. O endpoint de métricas também não possui autenticação ou TLS nativos. Não exponha o MemoryDB nem suas métricas a redes não confiáveis.
 
 ### 3.2. Confirmar a inicialização
 
-Quando o servidor inicia corretamente, registra uma mensagem semelhante a:
+Quando o servidor inicia corretamente, registra um evento operacional estruturado em JSON indicando que os servidores foram iniciados.
 
-```text
-MemoryDB listening on [endereço]
-```
+O evento contempla a inicialização dos listeners configurados, incluindo TCP, health HTTP e, quando habilitado, métricas HTTP.
+
+Os logs são enviados para stdout. A mensagem de inicialização deve ser interpretada juntamente com o nível e os demais campos estruturados do evento.
 
 Se a porta estiver ocupada, o endereço for inválido ou alguma configuração não puder ser validada, o processo retorna um erro de inicialização.
 
@@ -218,14 +298,16 @@ No terminal em que o servidor está em execução, pressione `Ctrl+C`.
 
 O executável trata SIGINT e SIGTERM e solicita o encerramento do servidor com o timeout configurado em `MEMORYDB_SHUTDOWN_TIMEOUT`. O padrão é 10 segundos.
 
-O processo de shutdown possui duas etapas:
+O processo de shutdown possui as seguintes etapas:
 
-1. O servidor interrompe a aceitação de novas conexões, fecha o listener e aguarda a conclusão das conexões ativas.
-2. Se o contexto expirar antes da conclusão, o servidor fecha as conexões ainda ativas e aguarda a conclusão das goroutines dos handlers.
-
-Quando o contexto expira, `Shutdown` retorna o erro do contexto, associado a eventual erro no fechamento do listener.
+1. O servidor interrompe a aceitação de novas conexões e fecha o listener TCP.
+2. Aguarda a conclusão das conexões ativas enquanto o contexto de shutdown permite.
+3. Se o contexto expirar antes da conclusão, fecha as conexões ainda ativas e retorna o erro do contexto, associado a eventual erro no fechamento do listener.
+4. O executável encerra os componentes de coleta e os servidores HTTP de health e métricas conforme a sequência de shutdown implementada.
 
 O fechamento forçado interrompe operações de I/O TCP bloqueadas. Não representa cancelamento genérico de qualquer operação que um handler possa executar fora dessas operações de rede.
+
+Quando o contexto expira, o servidor não aguarda indefinidamente a conclusão das goroutines dos handlers. O estado permanece `STOPPING` até que o loop de aceitação e as conexões ativas terminem.
 
 O executável trata um erro de shutdown como falha de encerramento e retorna pelo caminho de erro da aplicação.
 
@@ -619,9 +701,11 @@ Essa representação ilustra a sequência lógica dos comandos. Não é um forma
 
 ## 7. Protocolo de comunicação
 
-O servidor não oferece API HTTP, REST ou comandos de texto diretamente pelo TCP.
+O servidor não oferece API HTTP ou REST para executar operações de armazenamento. Os comandos de dados são enviados por TCP utilizando frames com payload Protobuf.
 
-A comunicação utiliza:
+O projeto também disponibiliza endpoints HTTP independentes para health e métricas operacionais. Esses endpoints não substituem o protocolo TCP nem oferecem operações KV.
+
+A comunicação de dados utiliza:
 
 1. Conexão TCP.
 2. Frame com prefixo de tamanho.
@@ -967,6 +1051,9 @@ Depois de uma falha de comunicação ou cancelamento durante I/O, não reutilize
 | Timeout de shutdown inválido | Duração inválida ou não positiva | Confira `MEMORYDB_SHUTDOWN_TIMEOUT` |
 | Timeout de leitura inválido | Duração inválida ou não positiva | Confira `MEMORYDB_READ_TIMEOUT` |
 | Timeout de escrita inválido | Duração inválida ou não positiva | Confira `MEMORYDB_WRITE_TIMEOUT` |
+| Endereço HTTP de health inválido | Endereço informado incorretamente | Confira `MEMORYDB_HEALTH_ADDR` |
+| Endereço HTTP de métricas inválido | Endereço informado incorretamente | Confira `MEMORYDB_METRICS_ADDR` |
+| Nível de log inválido | Valor não reconhecido | Confira `MEMORYDB_LOG_LEVEL` |
 | Limite de conexões inválido | Valor não inteiro ou não positivo | Confira `MEMORYDB_MAX_CONNECTIONS` e o perfil de recursos |
 | Configuração de recursos inválida | Perfil, quantidade, orçamento ou override inconsistente | Confira `MEMORYDB_RESOURCE_PROFILE` e as variáveis de recursos em `RECURSOS.md` |
 | Recursos insuficientes | Preset ou perfil customizado excede CPU/memória detectados | Escolha um perfil menor ou ajuste os valores customizados |
@@ -992,6 +1079,8 @@ Depois de uma falha de comunicação ou cancelamento durante I/O, não reutilize
 | Contexto cancelado durante I/O | Comunicação interrompida | Crie outro client; para SET ou DELETE, reutilize o mesmo `OperationID` e os mesmos parâmetros |
 | `OperationOutcomeUnknownError` | Cliente não conseguiu confirmar o resultado | Para SET ou DELETE, considere uma nova tentativa com o mesmo `OperationID` e parâmetros, desde que o registro ainda possa estar retido |
 | Client fechado ou com falha | Ciclo de vida encerrado ou conexão invalidada | Crie um novo client |
+| Endpoint `/metrics` indisponível | Servidor de métricas desabilitado ou endereço incorreto | Confira `MEMORYDB_METRICS_ADDR` e a configuração de rede |
+| Métricas não acessíveis externamente | Endpoint vinculado ao loopback | Configure explicitamente o endereço e proteja a exposição na infraestrutura |
 
 Erros de framing e decodificação não são necessariamente convertidos em `ErrorResult`. Em geral, eles encerram o processamento da conexão.
 
@@ -1024,22 +1113,29 @@ A implementação atual possui as seguintes limitações:
 - **Resultado indeterminado:** uma interrupção durante a comunicação pode impedir que o cliente saiba se o comando foi executado.
 - **Sem API pública de configuração do Executor no driver:** os parâmetros de idempotência são configurados no startup do servidor por meio do pacote `server/resources` e variáveis de ambiente.
 - **Sem configuração automática por ambiente no driver:** a biblioteca recebe endereço e timeout explicitamente. A aplicação consumidora é responsável por obter e fornecer esses valores.
-- **Sem interface HTTP ou REST:** o protocolo disponível é TCP com framing e Protobuf.
+- **Sem API HTTP ou REST para operações KV:** o protocolo de dados disponível é TCP com framing e Protobuf. Os endpoints HTTP existentes são destinados a health e métricas.
+- **Métricas sem autenticação ou TLS nativos:** o endpoint Prometheus não oferece controles próprios de autenticação ou criptografia. A exposição externa exige proteção na infraestrutura.
+- **Sem dashboards ou alertas integrados:** o MemoryDB expõe métricas, mas não instala nem configura automaticamente Prometheus, Grafana ou regras de alerta.
+- **Sem integração de logs com backend:** os logs são enviados a stdout. Coleta, retenção, rotação e encaminhamento são responsabilidades do ambiente de execução.
+- **Sem tracing distribuído:** não há instrumentação OpenTelemetry, exportação OTLP ou integração com Tempo nesta etapa.
+- **Sem métricas de runtime/processo:** as métricas expostas não representam heap, RSS, goroutines ou consumo real do processo.
 - **Sem driver Java implementado e validado nesta etapa:** a integração Java não faz parte do escopo funcional atual.
 
 Os timeouts de leitura e escrita, os limites de conexões e requisições em processamento e os orçamentos lógicos por componente são mecanismos implementados. Eles reduzem alguns riscos operacionais, mas não substituem controles de taxa por cliente, isolamento por cliente ou limites rígidos de CPU e memória do processo.
 
 A configuração `ProcessMemoryBudget` não limita diretamente o heap ou RSS. `Runtime.MemoryBudget` ainda não é aplicado por `GOMEMLIMIT`, e a capacidade de CPU não configura `GOMAXPROCS` nem afinidade de CPU.
 
-O encerramento forçado fecha as conexões TCP ainda ativas quando o contexto expira e aguarda a conclusão dos handlers. Esse mecanismo não representa cancelamento genérico de operações que eventualmente venham a ser executadas fora do I/O TCP.
+As métricas de memória do Storage, da idempotência e do processamento representam contabilização lógica. Elas não devem ser interpretadas como medição do consumo real de memória do processo.
 
-Não utilize o MemoryDB como armazenamento durável nem exponha o serviço a redes não confiáveis enquanto os mecanismos de segurança necessários não estiverem implementados.
+O encerramento forçado fecha as conexões TCP ainda ativas quando o contexto expira. O servidor não aguarda indefinidamente a conclusão das goroutines dos handlers. Esse mecanismo interrompe operações de I/O TCP bloqueadas, mas não representa cancelamento genérico de operações que eventualmente sejam executadas fora do I/O TCP.
+
+Não utilize o MemoryDB como armazenamento durável nem exponha o serviço ou o endpoint de métricas a redes não confiáveis enquanto os mecanismos de segurança necessários não estiverem implementados.
 
 ## 13. Perguntas frequentes
 
 ### Os dados ficam disponíveis para mais de um cliente?
 
-Sim. Clientes conectados à mesma instância utilizam o mesmo armazenamento em memória. Cada processo do servidor possui seu próprio storage. Instâncias independentes não compartilham automaticamente os dados.
+Sim. Clientes conectados à mesma instância utilizam o mesmo armazenamento em memória. Cada processo do servidor possui seu próprio Storage. Instâncias independentes não compartilham automaticamente os dados.
 
 ### Os dados continuam disponíveis após reiniciar?
 
@@ -1051,7 +1147,7 @@ Ainda não. O campo `ttl_ms` está presente no contrato Protobuf, mas valores po
 
 ### O servidor oferece API REST?
 
-Não. A implementação atual utiliza TCP com frames de tamanho prefixado e payload Protobuf.
+Não para operações de armazenamento. A implementação atual utiliza TCP com frames de tamanho prefixado e payload Protobuf. Os endpoints HTTP disponíveis são destinados a health e métricas operacionais.
 
 ### Posso enviar JSON diretamente pelo TCP?
 
@@ -1143,7 +1239,7 @@ O servidor fecha o listener e aguarda as conexões ativas, respeitando o timeout
 
 Se todas as conexões terminarem dentro do prazo, o shutdown é concluído normalmente.
 
-Se o contexto expirar antes da conclusão, o servidor fecha as conexões ainda ativas e aguarda a conclusão das goroutines dos handlers. Depois disso, `Shutdown` retorna o erro do contexto, associado a eventual erro no fechamento do listener.
+Se o contexto expirar antes da conclusão, o servidor fecha as conexões ainda ativas e retorna o erro do contexto, associado a eventual erro no fechamento do listener. O fechamento interrompe operações de I/O TCP bloqueadas, mas o servidor não aguarda indefinidamente a conclusão das goroutines dos handlers.
 
 O executável trata esse retorno como falha de shutdown e encerra pelo caminho de erro.
 
@@ -1182,16 +1278,51 @@ O cliente de demonstração utiliza `MEMORYDB_CLIENT_ADDR`, cujo padrão é `127
 
 As variáveis são independentes. Quando o servidor utilizar um endereço diferente do padrão, configure o endereço correspondente no cliente.
 
+### Como configurar o servidor HTTP de health?
+
+O servidor HTTP de health utiliza `MEMORYDB_HEALTH_ADDR`, cujo padrão é `:8081`.
+
+Os endpoints disponibilizados são `/livez` e `/readyz`.
+
+### Como acessar as métricas Prometheus?
+
+O servidor HTTP de métricas utiliza `MEMORYDB_METRICS_ADDR`, cujo padrão é `127.0.0.1:9090`.
+
+O endpoint de exposição é `/metrics`.
+
+Exemplo:
+
+```bash
+curl http://127.0.0.1:9090/metrics
+```
+
+O endereço padrão limita o acesso ao loopback do ambiente em que o servidor está executando. Para permitir acesso externo, configure explicitamente o endereço e proteja a exposição na infraestrutura.
+
+A configuração com valor vazio desabilita o endpoint.
+
+### As métricas mostram o consumo real de memória do processo?
+
+Não. As métricas de memória do Storage, da idempotência e do processamento representam contabilização lógica dos componentes. Elas não medem diretamente heap Go, RSS ou consumo real de memória do processo ou container.
+
+### Os logs são enviados automaticamente para o Prometheus ou Grafana?
+
+Não. Logs e métricas são mecanismos independentes.
+
+Os logs estruturados são enviados para stdout. As métricas são expostas em `/metrics`, no formato Prometheus. Coleta, retenção, dashboards, alertas e encaminhamento para backends externos devem ser configurados no ambiente de execução.
+
 ### Quais são os valores padrão das configurações?
 
 | Configuração | Variável | Padrão |
 |---|---|---:|
 | Endereço do servidor | `MEMORYDB_ADDR` | `:6380` |
+| Endereço HTTP de health | `MEMORYDB_HEALTH_ADDR` | `:8081` |
+| Endereço HTTP de métricas | `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` |
 | Endereço do cliente de demonstração | `MEMORYDB_CLIENT_ADDR` | `127.0.0.1:6380` |
 | Timeout de conexão do cliente | `MEMORYDB_DIAL_TIMEOUT` | `5s` |
 | Timeout de shutdown | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` |
 | Timeout de leitura do servidor | `MEMORYDB_READ_TIMEOUT` | `30s` |
 | Timeout de escrita do servidor | `MEMORYDB_WRITE_TIMEOUT` | `10s` |
+| Nível mínimo dos logs | `MEMORYDB_LOG_LEVEL` | `INFO` |
 | Perfil de recursos | `MEMORYDB_RESOURCE_PROFILE` | `mid` |
 | Orçamento de memória do processo (`mid`) | `MEMORYDB_RESOURCE_MEMORY` | 1 GiB no preset; variável não definida, obrigatória apenas em `custom` |
 | Capacidade de CPU (`mid`) | `MEMORYDB_RESOURCE_CPU` | 2.000m no preset; variável não definida, obrigatória apenas em `custom` |
@@ -1201,7 +1332,7 @@ As variáveis são independentes. Quando o servidor utilizar um endereço difere
 | Máximo de registros de idempotência (`mid`) | `MEMORYDB_IDEMPOTENCY_MAX_ENTRIES` | `100000` |
 | Retenção de idempotência | `MEMORYDB_IDEMPOTENCY_RETENTION` | `24h` |
 
-Variáveis ausentes ou vazias utilizam seus respectivos padrões. Valores explicitamente informados, mas inválidos, provocam erro de configuração.
+Variáveis ausentes ou vazias utilizam seus respectivos padrões, observadas as regras específicas de cada configuração. Valores explicitamente informados, mas inválidos, provocam erro de configuração.
 
 Para executar os testes automatizados, também é necessário ter Bash disponível no ambiente.
 
@@ -1285,7 +1416,7 @@ O detalhamento dos comandos, módulos verificados, critérios de validação e i
 
 O repositório inclui manifests Kustomize em `deploy/kubernetes/` e scripts de integração em `scripts/test/kubernetes/`. O ambiente de referência é um cluster Kind chamado `memorydb`, com contexto `kind-memorydb`.
 
-### 14.1. Preparar o ambiente
+### 15.1. Preparar o ambiente
 
 Prepare Docker Engine, Kind e kubectl conforme o [guia de scripts](../../scripts/README.md). Confira o cluster:
 
@@ -1294,7 +1425,7 @@ kubectl --context kind-memorydb cluster-info
 kubectl --context kind-memorydb get nodes -o wide
 ```
 
-### 14.2. Construir e carregar a imagem
+### 15.2. Construir e carregar a imagem
 
 Na raiz do repositório:
 
@@ -1304,7 +1435,7 @@ bash scripts/test/kubernetes.sh image
 
 O script constrói `memorydb:local` usando o Dockerfile da raiz e carrega a imagem no cluster Kind. O build utiliza Go `1.27.4` como argumento padrão, alinhado a `scripts/setup/common/versions.env`.
 
-### 14.3. Implantar
+### 15.3. Implantar
 
 ```bash
 bash scripts/test/kubernetes.sh deploy
@@ -1326,7 +1457,9 @@ Os manifests atuais definem:
 
 A configuração da aplicação é fornecida pelo ConfigMap `memorydb-config`. Os valores atuais incluem `MEMORYDB_ADDR=:6380`, `MEMORYDB_HEALTH_ADDR=:8081`, perfil de recursos `mid`, timeout de leitura `30s`, timeout de escrita `10s` e timeout de shutdown `10s`.
 
-### 14.4. Validar a aplicação
+O manifesto atual não configura `MEMORYDB_METRICS_ADDR` nem declara uma porta de métricas no Service. Portanto, o servidor utiliza o endereço padrão `127.0.0.1:9090`, quando habilitado. O endpoint permanece acessível somente pelo loopback do container, sem exposição pelo Service.
+
+### 15.4. Validar a aplicação
 
 Execute o smoke test:
 
@@ -1345,7 +1478,7 @@ bash scripts/test/kubernetes.sh liveness
 
 `readiness` verifica a resposta de `/readyz` e a existência de endpoints prontos no EndpointSlice. `liveness` verifica a configuração da probe e a resposta saudável de `/livez`; não força uma falha artificial para provocar reinicialização do container.
 
-### 14.5. Testar shutdown e autorrecuperação
+### 15.5. Testar shutdown e autorrecuperação
 
 Em um cluster de teste, execute:
 
@@ -1354,13 +1487,19 @@ bash scripts/test/kubernetes.sh shutdown
 bash scripts/test/kubernetes.sh resilience
 ```
 
-O teste de shutdown mantém uma conexão TCP com um frame incompleto, solicita a exclusão do Pod e observa a retirada da readiness e do endpoint do Service. Em seguida, libera a conexão e aguarda o Deployment recuperar.
+O teste de shutdown seleciona um Pod pronto e abre um port-forward diretamente para ele. Em seguida, verifica `/readyz` com HTTP 200, estabelece uma conexão TCP persistente utilizando o driver Go e solicita a exclusão do Pod.
+
+Durante o encerramento, o teste observa `/readyz` retornar HTTP 503 e verifica a retirada do endpoint do Service por meio do EndpointSlice, com `ready=false`.
+
+Enquanto a conexão TCP existente permanece aberta, o teste envia um PING e verifica a resposta PONG. Depois, fecha a conexão e aguarda o Deployment recuperar.
+
+O teste também verifica os logs de shutdown do Pod.
 
 O teste de resiliência exclui um Pod pronto e verifica se o Deployment cria outro Pod pronto e recupera `/readyz`.
 
 Esses testes são disruptivos: provocam a substituição de Pods. Não os execute em um ambiente compartilhado ou de produção.
 
-### 14.6. Pipeline completa
+### 15.6. Pipeline completa
 
 Para executar todas as verificações Kubernetes:
 
@@ -1370,7 +1509,7 @@ bash scripts/test/kubernetes.sh all
 
 A pipeline completa constrói/carrega imagem, aplica manifests e executa os testes de ciclo de vida que excluem Pods. Use somente um cluster de teste.
 
-### 14.7. Consultar recursos
+### 15.7. Consultar recursos
 
 ```bash
 kubectl --context kind-memorydb get deployment memorydb
@@ -1405,6 +1544,9 @@ A aplicação não possui persistência em disco. Os dados e registros de idempo
 | Fingerprint de operações | `server/internal/idempotency/fingerprint.go` |
 | Handler TCP | `server/internal/transport/tcp/handler.go` |
 | Servidor TCP | `server/internal/transport/tcp/server.go` |
+| Logging | `server/internal/logging/` |
+| Métricas Prometheus | `server/internal/metrics/` |
+| Health | `server/internal/health/` |
 | Framing | `transport/tcp/go/framing.go` |
 | Conexão TCP | `transport/tcp/go/connection.go` |
 | Driver Go | `drivers/go/client.go` |
@@ -1417,6 +1559,7 @@ A aplicação não possui persistência em disco. Os dados e registros de idempo
 | Guia específico do driver Go | `drivers/go/README.md` |
 | Roadmap | `memorydb-roadmap.md` |
 | Guia de testes | `docs/tecnica/TESTES.md` |
+| Guia de recursos | `docs/tecnica/RECURSOS.md` |
 | Scripts de validação | `scripts/test/local.sh`, `scripts/test/kubernetes.sh` e `scripts/test/` |
 
 ## 17. Referências externas
@@ -1429,10 +1572,10 @@ A aplicação não possui persistência em disco. Os dados e registros de idempo
 - Pacote `errors`: https://pkg.go.dev/errors
 - Pacote `crypto/rand`: https://pkg.go.dev/crypto/rand
 - Protocol Buffers: https://protobuf.dev/
+- Prometheus: https://prometheus.io/docs/introduction/overview/
 
 ---
 
 **MemoryDB**
 
 Servidor chave-valor em memória com comunicação TCP e protocolo Protocol Buffers.
-

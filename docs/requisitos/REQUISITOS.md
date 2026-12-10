@@ -58,6 +58,10 @@ O escopo funcional atual contempla:
 - Dimensionamento de recursos por perfis, com detecção de CPU e memória disponíveis no ambiente.
 - Limites lógicos de Storage, idempotência e processamento, além de limites de conexões, requisições em processamento e tamanho de frame.
 - Workspace Go composto por módulos independentes.
+- Logging operacional estruturado em JSON, com níveis de severidade configuráveis.
+- Instrumentação de métricas operacionais por meio de observers desacoplados dos componentes instrumentados.
+- Coleta de métricas de requisições, conexões, processamento, Storage e idempotência.
+- Exposição das métricas em formato compatível com Prometheus, por meio de listener HTTP separado e configurável.
 
 ### 2.1. Limitações do escopo
 
@@ -77,6 +81,12 @@ A implementação atual não oferece:
 - Retry automático no driver.
 - Driver Java implementado e validado.
 - Limite rígido de memória do processo ou limite de CPU aplicado pelo runtime/sistema operacional.
+- Tracing distribuído.
+- Instrumentação baseada em OpenTelemetry.
+- Exportação de traces ou métricas por OTLP.
+- Coleta centralizada de telemetria.
+- Dashboards e alertas operacionais fornecidos pelo próprio MemoryDB.
+- Métricas de runtime Go, heap, RSS, CPU ou consumo real do processo/container.
 
 Os limites de leitura, escrita e quantidade de conexões TCP são implementados. Eles não devem ser confundidos com limites de inatividade, controle de taxa de requisições ou políticas completas de isolamento entre clientes.
 
@@ -827,6 +837,9 @@ Esta seção registra características observáveis da implementação atual. It
 | NFR-017 | O executor de idempotência deve calcular fingerprints determinísticos para operações mutáveis. | Implementado e testado | `server/internal/idempotency/fingerprint.go`, `fingerprint_test.go` |
 | NFR-018 | A configuração de recursos deve ser calculada e validada no startup, respeitando capacidade detectada e consistência dos orçamentos. | Implementado e testado | `server/resources`, `server/cmd/memorydb/resource_validation.go` |
 | NFR-019 | Os limites lógicos de Storage, Idempotência e Processamento devem ser aplicados pelos respectivos componentes. | Implementado e testado | `storage/go/storage.go`, `server/internal/idempotency/executor.go`, `server/internal/transport/tcp/handler.go` |
+| NFR-020 | O servidor deve disponibilizar métricas operacionais de requisições, conexões, processamento, Storage e idempotência por meio de instrumentação desacoplada dos componentes observados. | Implementado e testado | `server/internal/metrics`, observers do Handler e TCP Server |
+| NFR-021 | As métricas operacionais devem ser expostas em formato compatível com Prometheus, por listener HTTP separado, configurável e passível de desativação. | Implementado e testado | `server/internal/metrics`, `server/cmd/memorydb/main.go` |
+| NFR-022 | As métricas devem utilizar labels de baixa cardinalidade e não devem expor chaves, valores, identificadores de requisição ou identificadores de operação. | Implementado e testado | `server/internal/metrics` e testes do pacote |
 
 ### 4.1. Observações sobre os requisitos não funcionais
 
@@ -867,12 +880,13 @@ Os valores podem ser ajustados por variáveis de ambiente:
 | `MEMORYDB_RESOURCE_PROFILE` | Perfil de dimensionamento | `mid` |
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | Prazo para encerramento do servidor | 10 segundos |
 | `MEMORYDB_LOG_LEVEL` | Severidade mínima dos logs | `INFO` |
+| `MEMORYDB_METRICS_ADDR` | Endereço HTTP para exposição das métricas Prometheus | `127.0.0.1:9090`; valor vazio desabilita |
 
 Os timeouts são aplicados individualmente às operações de leitura e escrita, não como um prazo global para toda a vida da conexão.
 
 O limite de conexões representa conexões TCP simultâneas admitidas, não quantidade de requisições ou operações por conexão. Conexões excedentes são fechadas sem serem admitidas para processamento.
 
-Essas proteções não substituem mecanismos ainda não implementados, como timeout de inatividade, autenticação, TLS e instrumentação de métricas e tracing. O registro estruturado de erros de conexão está implementado conforme NFR-009.
+Essas proteções não substituem mecanismos ainda não implementados, como timeout de inatividade, autenticação e TLS. O registro estruturado de erros de conexão está implementado conforme NFR-009. A instrumentação e a exposição de métricas operacionais estão implementadas conforme NFR-020 a NFR-022. Tracing distribuído e integração com OpenTelemetry permanecem fora do escopo atual.
 
 **NFR-009 — Logging operacional de falhas**
 
@@ -880,7 +894,9 @@ O servidor deve registrar falhas classificadas durante o processamento das conex
 
 **Status: implementado.** O Handler classifica falhas sem depender de uma implementação de logging. O Server registra os erros classificados por meio de um logger injetado, utilizando níveis `DEBUG`, `WARN` e `ERROR`. Falhas de I/O de nível `DEBUG` provocadas pelo fechamento de conexões durante o shutdown são suprimidas; avisos e erros continuam registrados. O logger utiliza `log/slog`, formato JSON e stdout no executável.
 
-O requisito cobre logging operacional, não instrumentação completa de observabilidade. Métricas, tracing distribuído, exportação OTLP, coleta centralizada e dashboards permanecem fora do escopo implementado.
+O requisito cobre logging operacional. A instrumentação de métricas operacionais e sua exposição em formato Prometheus estão implementadas e são especificadas nos NFR-020 a NFR-022.
+
+O MemoryDB ainda não oferece tracing distribuído, integração com OpenTelemetry, exportação OTLP, coleta centralizada ou dashboards e alertas próprios.
 
 **NFR-018 e NFR-019 — Dimensionamento e contabilização de recursos**
 
@@ -934,6 +950,47 @@ A retenção de 24 horas começa após a conclusão da operação. Registros em 
 
 Os registros de idempotência são mantidos em memória e não oferecem durabilidade após reinicialização.
 
+**NFR-020 a NFR-022 — Instrumentação e exposição de métricas**
+
+A instrumentação de métricas é desacoplada dos componentes que produzem os eventos. O Handler e o servidor TCP utilizam interfaces Observer, permitindo registrar os eventos operacionais sem depender diretamente da implementação do pacote de métricas.
+
+O executável do servidor instancia a implementação de métricas e fornece a mesma instância aos observers dos componentes instrumentados.
+
+As métricas são expostas em formato compatível com Prometheus por meio de um listener HTTP separado do listener TCP e do endpoint de health check.
+
+O endereço do listener é configurado por `MEMORYDB_METRICS_ADDR`. O padrão é `127.0.0.1:9090`. Quando a variável recebe valor vazio, a exposição de métricas é desabilitada.
+
+O registry de métricas é privado por instância, evitando depender do registry global padrão do Prometheus.
+
+O conjunto implementado contém as seguintes métricas:
+
+| Métrica | Tipo de informação |
+|---|---|
+| `memorydb_requests_received_total` | Total de requisições recebidas |
+| `memorydb_requests_completed_total` | Total de requisições concluídas |
+| `memorydb_request_duration_seconds` | Duração do processamento das requisições |
+| `memorydb_active_connections` | Quantidade de conexões ativas |
+| `memorydb_rejected_connections_total` | Total de conexões rejeitadas |
+| `memorydb_in_flight_requests` | Quantidade de requisições em processamento |
+| `memorydb_processing_memory_reserved_bytes` | Memória lógica reservada para processamento |
+| `memorydb_protocol_errors_total` | Total de erros de protocolo |
+| `memorydb_storage_entries` | Quantidade de entradas no Storage |
+| `memorydb_storage_memory_used_bytes` | Memória lógica contabilizada pelo Storage |
+| `memorydb_idempotency_entries` | Quantidade de registros de idempotência |
+| `memorydb_idempotency_memory_used_bytes` | Memória lógica contabilizada pela idempotência |
+
+As métricas de requisições utilizam os labels `operation` e `result`. O label `operation` admite os valores `PING`, `GET`, `SET`, `DELETE` e `UNKNOWN`; o label `result`, quando aplicável, admite `success` e `error`.
+
+Chaves, valores, `RequestID`, `OperationID` e outros identificadores individuais não são utilizados como labels.
+
+O collector de Storage e idempotência realiza uma coleta inicial e atualizações periódicas a cada cinco segundos. As métricas de conexões, requisições e processamento são atualizadas pelos eventos dos componentes instrumentados.
+
+As métricas de memória representam contabilização lógica interna dos componentes. Não representam consumo real de heap, RSS, memória do processo ou memória do container. O MemoryDB também não expõe, por meio desse conjunto, métricas de runtime Go, CPU ou consumo físico do processo.
+
+A exposição Prometheus não implementa, por si só, autenticação ou TLS no listener de métricas. Sua disponibilização deve considerar as restrições de rede do ambiente de implantação.
+
+A implementação de métricas não equivale à implementação de tracing distribuído. Não há integração com OpenTelemetry, propagação de contexto de trace ou exportação OTLP.
+
 ## 5. Casos de borda e comportamento observado
 
 | Caso | Comportamento atual | Evidência |
@@ -986,6 +1043,18 @@ Os registros de idempotência são mantidos em memória e não oferecem durabili
 | Limite de memória cgroup v2 finito | Capacidade disponível considera limite menos uso atual | `server/resources/detector_linux_memory.go`, testes Linux de recursos |
 | Variáveis canônica e legada de capacidade idempotente divergentes | Carregador retorna conflito | `server/resources/env.go`, `env_edge_cases_test.go` |
 | Soma dos orçamentos de memória inconsistente | Validação rejeita a configuração | `server/resources/validator.go`, `validator_test.go` |
+| Logging operacional | Falhas classificadas pelo Handler são registradas pelo Server em JSON, com severidade e sem dados de negócio | `server/internal/transport/tcp/handler.go`, `handler_error.go`, `server.go`, `server/internal/logging/logger.go` |
+| Nível de logging inválido | Configuração de nível não reconhecida é rejeitada | `server/internal/logging`, configuração do servidor |
+| Métricas de requisições | Requisições recebidas, concluídas e duração são contabilizadas por operação e resultado | `server/internal/metrics` e testes do pacote |
+| Métricas de conexões | Conexões ativas e conexões rejeitadas são contabilizadas | `server/internal/metrics` e observers do TCP Server |
+| Métricas de processamento | Requisições em processamento e memória lógica reservada são acompanhadas | `server/internal/metrics` e observers do Handler |
+| Métricas de Storage | Quantidade de entradas e memória lógica são atualizadas pelo collector | `server/internal/metrics` e collector |
+| Métricas de idempotência | Quantidade de registros e memória lógica são atualizadas pelo collector | `server/internal/metrics` e collector |
+| Listener de métricas desabilitado | Valor vazio em `MEMORYDB_METRICS_ADDR` desabilita a exposição HTTP de métricas | `server/internal/metrics`, configuração e executável |
+| Endereço de métricas | Listener utiliza `MEMORYDB_METRICS_ADDR`, com padrão `127.0.0.1:9090` | `server/internal/metrics`, configuração e executável |
+| Labels de métricas | Labels utilizam operação e resultado, sem chaves, valores ou identificadores individuais | `server/internal/metrics` e testes do pacote |
+| Memória reportada pelas métricas | Valores representam contabilização lógica dos componentes, não heap, RSS ou memória física do processo | `server/internal/metrics`, Storage e executor de idempotência |
+| Tracing distribuído | Não há propagação de contexto de trace nem exportação de spans | Não implementado |
 
 ## 6. Rastreabilidade requisito–componente–teste
 
@@ -1069,7 +1138,7 @@ Entretanto, ainda não existe timeout específico de inatividade de uma conexão
 
 O servidor agora recebe o erro retornado por `Handler.Handle`, reconhece a classificação produzida pelo Handler e registra a falha em JSON com os atributos `operation` e `error`. Os níveis são mapeados para `DEBUG`, `WARN` e `ERROR`; erros `DEBUG` de I/O causados pelo shutdown são suprimidos.
 
-A resolução cobre o diagnóstico operacional de falhas por conexão. Não implementa métricas, tracing distribuído nem exportação para serviços externos.
+A resolução cobre o diagnóstico operacional de falhas por conexão. A instrumentação e a exposição de métricas operacionais foram implementadas posteriormente e estão documentadas nos NFR-020 a NFR-022. Tracing distribuído e exportação de telemetria por OTLP continuam não implementados.
 
 **Referências:** `server/internal/transport/tcp/handler.go`, `handler_error.go`, `server.go`, `server/internal/logging/logger.go` e `server/cmd/memorydb/main.go`.
 
@@ -1136,6 +1205,27 @@ No Windows, a detecção ainda não consulta limites de Windows Job Objects.
 **Impacto:** os orçamentos e limites lógicos reduzem e organizam o consumo previsto por componente, mas não garantem que o processo permaneça abaixo de um teto global de memória ou CPU.
 
 **Referências:** `server/resources`, `server/internal/config/config.go`, `server/cmd/memorydb/main.go`.
+
+### GAP-013 — Tracing distribuído e telemetria integrada não implementados
+
+O MemoryDB possui logging operacional estruturado e métricas operacionais expostas em formato compatível com Prometheus.
+
+Entretanto, a implementação atual não oferece tracing distribuído nem integração com OpenTelemetry.
+
+Ainda não existem:
+
+- Instrumentação de spans distribuídos.
+- Propagação de contexto de trace entre cliente, transporte, Handler e Engine.
+- Exportação de traces por OTLP.
+- Exportação de métricas por OTLP.
+- Integração nativa com um coletor centralizado de telemetria.
+- Dashboards ou alertas fornecidos pelo próprio MemoryDB.
+
+**Impacto:** as métricas operacionais permitem acompanhar contadores, duração de requisições, conexões, processamento, Storage e idempotência. Entretanto, não permitem reconstruir o caminho de uma requisição por meio de traces distribuídos nem oferecem uma solução completa de observabilidade integrada.
+
+A coleta e a visualização das métricas Prometheus dependem de infraestrutura externa compatível com esse formato.
+
+**Referências:** `server/internal/metrics`, `server/internal/logging`, `server/cmd/memorydb/main.go`.
 
 ## 8. Histórico de validação técnica
 
@@ -1292,6 +1382,10 @@ O escopo funcional inicial do MemoryDB é considerado implementado quando:
 14. SET e DELETE exigem `OperationID` e possuem deduplicação server-side com fingerprint, replay de respostas, controle de concorrência, retenção e capacidade.
 15. O driver Go permite gerar e fornecer `OperationID`, sem realizar retries automáticos.
 16. A validação automatizada registrada inclui testes, análise estática e testes com detector de condições de corrida nos módulos do workspace, respeitando as datas e os limites de cada execução documentada.
+17. O servidor registra falhas operacionais classificadas em logs estruturados JSON, com níveis de severidade configuráveis e sem exposição de dados de negócio.
+18. Os componentes instrumentados disponibilizam métricas operacionais por meio de observers desacoplados da implementação de métricas.
+19. As métricas operacionais são expostas em formato compatível com Prometheus por listener HTTP separado, configurável e passível de desativação.
+20. As métricas utilizam labels de baixa cardinalidade e não expõem chaves, valores ou identificadores individuais de requisições e operações.
 
 Os GAPs documentados neste arquivo não impedem a conclusão do escopo inicial, pois representam evoluções planejadas e limitações conhecidas da implementação atual.
 

@@ -86,13 +86,15 @@ Handler TCP
    v                          v
 Executor de              Execução normal
 idempotência              (PING / GET)
-   |
-   v
-Engine
-   |
-   | interface Storage
-   v
-Storage (módulo independente)
+(SET/DELETE)                  |
+   +--------------------------+
+               |
+               v
+            Engine
+               |
+               | interface Storage
+               v
+            Storage (módulo independente)
 ```
 
 O Storage é uma biblioteca incorporada ao executável do servidor. A separação em módulo Go permite reutilização e evolução independente, mas não cria uma fronteira de processo ou serviço.
@@ -631,9 +633,11 @@ Novas decisões arquiteturais e mudanças de contrato deverão continuar sendo d
 
 A fase reúne evoluções operacionais e melhorias de confiabilidade que vão além dos critérios básicos do MVP.
 
-A implementação inicial de idempotência foi concluída. Parte da robustez operacional do servidor também foi implementada, incluindo timeouts de I/O, limites de conexões e encerramento forçado.
+A implementação inicial de idempotência foi concluída. A robustez operacional do servidor também evoluiu com timeouts de I/O, limites de conexões e requisições, controle lógico de recursos e encerramento gracioso.
 
-O logging operacional estruturado foi implementado em 05/12/2026. Permanecem pendentes a instrumentação de métricas e tracing, a exportação/centralização da telemetria, melhorias operacionais adicionais, experiência de utilização e evoluções de confiabilidade que dependem de decisões futuras.
+O logging operacional estruturado com `log/slog` foi concluído em 05/12/2026. A instrumentação de métricas com Prometheus foi concluída em 08/12/2026, incluindo métricas de requisições, conexões, processamento, Storage e idempotência.
+
+Permanecem pendentes o tracing distribuído com OpenTelemetry, métricas adicionais do runtime e dos recursos reais do processo, centralização da telemetria, dashboards, alertas e outras melhorias operacionais e de experiência de utilização.
 
 #### 10.1. Robustez operacional
 
@@ -681,6 +685,7 @@ O logging operacional estruturado foi implementado em 05/12/2026. Permanecem pen
 | Timeout de escrita TCP | `MEMORYDB_WRITE_TIMEOUT` | 10 segundos |
 | Timeout de shutdown | `MEMORYDB_SHUTDOWN_TIMEOUT` | 10 segundos |
 | Nível mínimo dos logs | `MEMORYDB_LOG_LEVEL` | `INFO` |
+| Endereço do servidor de métricas | `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` |
 
 O timeout de conexão (`MEMORYDB_DIAL_TIMEOUT`) pertence à configuração do cliente. Os parâmetros da tabela são configurações operacionais do servidor. Os limites de conexões, requisições, frames, Storage e idempotência pertencem ao dimensionamento de recursos e são detalhados em `docs/tecnica/RECURSOS.md`.
 
@@ -693,6 +698,13 @@ O limite de conexões representa o número máximo de conexões TCP simultâneas
 O fechamento forçado durante o shutdown interrompe operações de I/O TCP por meio do fechamento das conexões. Não representa cancelamento genérico de qualquer operação interna que possa ser executada futuramente pelo Handler.
 
 O logging operacional utiliza a biblioteca padrão `log/slog`, produz JSON em stdout e inclui a origem do registro. O logger é configurado no ponto de composição e injetado no servidor TCP; o Handler apenas classifica os erros e não depende da implementação de logging. O sistema não registra cada operação de negócio nem inclui chaves, valores ou payloads das requisições. A coleta, rotação e retenção dos logs são responsabilidades do ambiente de execução.
+
+O servidor HTTP de métricas é configurado separadamente do servidor TCP e do servidor HTTP de health checks. Por padrão, escuta em `127.0.0.1:9090`, evitando exposição externa automática. A variável `MEMORYDB_METRICS_ADDR` permite alterar o endereço; quando definida como vazia, desativa a instrumentação e o servidor de métricas.
+
+O endpoint `/metrics` utiliza um Registry Prometheus próprio, sem depender do registry global da biblioteca. A instrumentação é injetada nos componentes TCP por interfaces, mantendo o transporte independente da implementação concreta do Prometheus.
+
+O encerramento do servidor considera os três serviços: primeiro o TCP inicia seu shutdown, depois o coletor de métricas é cancelado e aguardado, e por último os servidores HTTP de health checks e métricas são encerrados. O processo utiliza um prazo global de shutdown.
+
 
 A evolução operacional deverá priorizar previsibilidade, controle de recursos e capacidade de diagnosticar falhas sem introduzir complexidade desnecessária no núcleo do banco.
 
@@ -800,9 +812,10 @@ O mecanismo também não oferece recuperação de resultados por consulta indepe
 
 A implementação inicial de idempotência está concluída para o servidor e o driver Go. A persistência dos registros, a recuperação após reinicializações e o suporte equivalente no driver Java permanecem fora do escopo desta entrega.
 
+
 #### 10.3. Observabilidade
 
-**Status: parcialmente concluída — logging operacional implementado; métricas e tracing planejados.**
+**Status: parcialmente concluída — logging operacional e métricas Prometheus implementados; tracing e demais evoluções planejados.**
 
 ##### 10.3.1. Logging operacional
 
@@ -822,33 +835,114 @@ A implementação mantém o Handler independente de `log/slog`: ele retorna erro
 
 A validação local completa foi executada em 05/12/2026 por `bash scripts/test/local.sh`, com as etapas `format`, `vet`, `unit`, `race`, `build`, `coverage` e `uncovered` concluídas. O pacote `server/internal/logging` apresentou 100% de cobertura; o módulo `server`, 92,6%.
 
-##### 10.3.2. Métricas e tracing
+##### 10.3.2. Métricas Prometheus
+
+**Status: concluído em 08/12/2026.**
+
+A instrumentação Prometheus foi implementada no módulo `server`, por meio do pacote `server/internal/metrics`. A integração utiliza um Registry próprio e interfaces de observação para manter os componentes TCP desacoplados da biblioteca Prometheus.
+
+**Métricas implementadas**
+
+| Métrica | Tipo | Descrição |
+|---|---|---|
+| `memorydb_requests_received_total` | Counter | Requisições recebidas após leitura e decodificação do frame. |
+| `memorydb_requests_completed_total` | Counter | Requisições cuja resposta foi escrita com sucesso. |
+| `memorydb_request_duration_seconds` | Histogram | Duração do processamento da requisição, incluindo decode, execução, encode e escrita. |
+| `memorydb_active_connections` | Gauge | Conexões TCP atualmente ativas. |
+| `memorydb_rejected_connections_total` | Counter | Conexões rejeitadas pelo limite configurado. |
+| `memorydb_in_flight_requests` | Gauge | Requisições atualmente em processamento. |
+| `memorydb_processing_memory_reserved_bytes` | Gauge | Memória lógica reservada para processamento. |
+| `memorydb_protocol_errors_total` | Counter | Erros de framing e decodificação do protocolo. |
+| `memorydb_storage_entries` | Gauge | Quantidade de entradas no Storage. |
+| `memorydb_storage_memory_used_bytes` | Gauge | Memória lógica contabilizada pelo Storage. |
+| `memorydb_idempotency_entries` | Gauge | Quantidade de registros de idempotência. |
+| `memorydb_idempotency_memory_used_bytes` | Gauge | Memória lógica contabilizada pelo mecanismo de idempotência. |
+
+As métricas de requisições utilizam labels de baixa cardinalidade:
+
+- `operation`: `PING`, `GET`, `SET`, `DELETE` ou `UNKNOWN`.
+- `result`: `success` ou `error`, quando aplicável.
+
+Não são utilizados valores de chaves, conteúdos, `RequestID`, `OperationID` ou outras informações que possam produzir cardinalidade elevada ou expor dados das aplicações.
+
+**Arquitetura implementada**
+
+- [x] Criar pacote independente `server/internal/metrics`.
+- [x] Utilizar Registry Prometheus próprio, sem depender do registry global.
+- [x] Disponibilizar endpoint HTTP `/metrics`.
+- [x] Implementar interfaces de observação para Handler e Server TCP.
+- [x] Instrumentar recebimento, conclusão, duração e erros de protocolo.
+- [x] Instrumentar conexões aceitas e rejeitadas.
+- [x] Instrumentar requisições em processamento e memória lógica reservada.
+- [x] Implementar coletor periódico de estatísticas do Storage e da idempotência.
+- [x] Permitir desativar as métricas por configuração.
+- [x] Configurar endereço por `MEMORYDB_METRICS_ADDR`.
+- [x] Utilizar `127.0.0.1:9090` como endereço padrão.
+- [x] Integrar o ciclo de vida do servidor de métricas ao shutdown do executável.
+- [x] Criar testes unitários, de integração e de concorrência para a instrumentação.
+
+**Configuração**
+
+| Configuração | Variável de ambiente | Valor padrão |
+|---|---|---|
+| Endereço HTTP de métricas | `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` |
+
+Quando a variável estiver vazia, o servidor de métricas e o coletor não serão inicializados. A configuração padrão utiliza loopback, evitando exposição externa automática.
+
+Para permitir scraping a partir de outro contêiner ou ambiente de monitoramento, o operador deverá configurar explicitamente o endereço de escuta e a rede correspondente. A exposição do endpoint não deve ser feita em redes não confiáveis sem uma camada de proteção adequada.
+
+**Limitações atuais**
+
+As métricas de memória do Storage, idempotência e processamento representam contabilização lógica dos componentes. Não representam o heap real do Go, RSS do processo ou consumo total do contêiner.
+
+A implementação também não fornece métricas de CPU, coleta de tráfego de rede, métricas de GC ou goroutines. Esses dados permanecem planejados para uma evolução posterior.
+
+O smoke test `drivers/go/cmd/observability-smoke` executa operações reais pelo driver Go para gerar tráfego funcional. A verificação do endpoint Prometheus é uma etapa independente, realizada por consulta HTTP a `/metrics`, verificando o status HTTP e a exposição das métricas.
+
+**Validação registrada em 08/12/2026**
+
+Foram executados no módulo `server`:
+
+- [x] Testes unitários dos pacotes.
+- [x] Testes de integração do servidor de métricas e shutdown.
+- [x] Testes com detector de condições de corrida (`-race`).
+- [x] Análise estática com `go vet`.
+- [x] Verificação de formatação e alterações com `git diff --check`.
+- [x] Smoke test com servidor real, health checks e endpoint Prometheus.
+- [x] Validação de operações `PING`, `SET`, `GET` e `DELETE`.
+- [x] Verificação de counters, histograms e gauges após as operações.
+
+A execução completa dos testes e do smoke test foi concluída sem falhas reportadas. A implementação foi registrada no commit `e0983d1` — `feat(server): adicionado métricas Prometheus`.
+
+##### 10.3.3. Tracing e métricas adicionais
 
 **Status: planejados; não implementados.**
 
-- [ ] Definir métricas de conexões ativas.
-- [ ] Medir quantidade de operações por comando.
-- [ ] Medir latência das operações.
-- [ ] Medir erros por categoria.
-- [ ] Monitorar uso de memória e limites de recursos.
-- [ ] Definir convenções de atributos e cardinalidade para métricas.
-- [ ] Avaliar integração de métricas com Prometheus.
 - [ ] Instrumentar traces distribuídos com OpenTelemetry.
+- [ ] Definir spans por requisição, sem criar spans desnecessários por conexão.
 - [ ] Definir propagação de contexto e correlação entre cliente, servidor e operações.
 - [ ] Avaliar exportação OTLP por OpenTelemetry Collector.
-- [ ] Criar dashboards e alertas operacionais no Grafana.
+- [ ] Implementar métricas do runtime Go, incluindo heap, GC e goroutines.
+- [ ] Implementar métricas de CPU e memória real do processo ou contêiner.
+- [ ] Avaliar métricas de tráfego de rede, incluindo bytes recebidos e enviados.
+- [ ] Avaliar métricas de I/O de disco quando houver persistência.
+- [ ] Definir convenções de atributos, cardinalidade e retenção para métricas e traces.
 
-##### 10.3.3. Coleta e centralização de logs
+A instrumentação deverá respeitar o desacoplamento arquitetural. A Engine e o Storage não deverão depender diretamente de ferramentas específicas de monitoramento. A implementação de tracing deverá preservar o contrato atual de comunicação, sem exigir alterações no protocolo apenas para introduzir propagação de contexto.
+
+##### 10.3.4. Coleta, centralização e visualização
 
 **Status: planejadas; não implementadas.**
 
 - [ ] Avaliar coleta dos logs JSON de stdout pelo ambiente de execução ou OpenTelemetry Collector.
 - [ ] Avaliar exportação e centralização em Grafana Loki.
-- [ ] Definir retenção, consulta e correlação dos logs com traces.
+- [ ] Avaliar utilização de Grafana Tempo para traces.
+- [ ] Criar dashboards operacionais no Grafana.
+- [ ] Definir alertas para erros, latência, conexões, limites de recursos e disponibilidade.
+- [ ] Definir políticas de retenção e consulta para logs, métricas e traces.
+- [ ] Documentar a implantação da stack de observabilidade.
 
 A stack futura poderá reutilizar conceitos e ferramentas já empregados no Agenda Fácil — Prometheus, OpenTelemetry, Collector, Loki, Tempo e Grafana — mas a integração deverá ser projetada para o MemoryDB e permanecer opcional. O servidor deverá continuar funcional sem esses serviços.
-
-A instrumentação deverá respeitar o desacoplamento arquitetural. O núcleo da Engine e o Storage não deverão depender diretamente de ferramentas específicas de monitoramento.
 
 #### 10.4. Experiência de utilização
 

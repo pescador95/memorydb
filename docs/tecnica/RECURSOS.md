@@ -181,6 +181,9 @@ Exemplos:
 ```bash
 MEMORYDB_RESOURCE_PROFILE=mid
 MEMORYDB_STORAGE_MEMORY_BUDGET=600MiB
+MEMORYDB_IDEMPOTENCY_MEMORY_BUDGET=160MiB
+MEMORYDB_PROCESSING_MEMORY_BUDGET=132MiB
+MEMORYDB_RUNTIME_MEMORY_BUDGET=132MiB
 MEMORYDB_STORAGE_MAX_KEY_SIZE=1KiB
 MEMORYDB_STORAGE_MAX_VALUE_SIZE=128KiB
 MEMORYDB_IDEMPOTENCY_MAX_ENTRIES=150000
@@ -198,7 +201,7 @@ Os overrides são aplicados ao perfil antes da validação final. Portanto, comb
 
 ## 6. Configurações operacionais fora do pacote de recursos
 
-As variáveis abaixo continuam pertencendo à configuração operacional do servidor, em `server/internal/config`, e não ao dimensionamento de recursos:
+As variáveis abaixo pertencem à configuração operacional do servidor, em `server/internal/config`, e não ao dimensionamento de recursos:
 
 | Variável | Padrão | Finalidade |
 |---|---:|---|
@@ -206,6 +209,13 @@ As variáveis abaixo continuam pertencendo à configuração operacional do serv
 | `MEMORYDB_SHUTDOWN_TIMEOUT` | `10s` | Prazo do shutdown |
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Deadline de cada operação de leitura TCP |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Deadline de cada operação de escrita TCP |
+| `MEMORYDB_LOG_LEVEL` | `INFO` | Severidade mínima dos logs estruturados (`DEBUG`, `INFO`, `WARN` ou `ERROR`) |
+| `MEMORYDB_METRICS_ADDR` | `127.0.0.1:9090` | Endereço do servidor HTTP de métricas Prometheus; valor vazio desabilita o servidor de métricas |
+| `MEMORYDB_HEALTH_ADDR` | `:8081` | Endereço do servidor HTTP de health checks (`/livez` e `/readyz`) |
+
+O endpoint Prometheus é disponibilizado em `/metrics`, no servidor HTTP configurado por `MEMORYDB_METRICS_ADDR`. Por padrão, o listener utiliza loopback e não fica exposto diretamente em interfaces externas. Para habilitar a coleta a partir de outro host ou de um ambiente de orquestração, o endereço precisa ser configurado explicitamente.
+
+A exposição do endpoint em interfaces externas deve considerar os controles de rede do ambiente. O endpoint não possui autenticação ou TLS próprios na implementação atual.
 
 As variáveis do cliente de demonstração também são independentes da configuração de recursos do servidor:
 
