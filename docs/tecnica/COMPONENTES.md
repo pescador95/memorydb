@@ -181,7 +181,9 @@ O endpoint não possui autenticação ou TLS próprios. Para permitir scraping e
 
 As métricas de Storage, Idempotência e Processamento representam contabilizações lógicas dos componentes. Não representam heap, RSS, consumo real de memória do processo ou métricas internas do runtime Go.
 
-Tracing distribuído e métricas de runtime e processo permanecem fora da implementação atual.
+O coletor oficial de Go reside no mesmo registry privado. Ele expõe `go_goroutines`; `go_memstats_alloc_bytes`, `go_memstats_heap_alloc_bytes`, `go_memstats_heap_sys_bytes` e `go_memstats_alloc_bytes_total`; e `go_gc_duration_seconds`, cujo `_count` informa a contagem de ciclos e `_sum` o total acumulado de pausas em segundos. A coleta ocorre durante o scrape e não depende do coletor periódico de Storage e Idempotência.
+
+Tracing distribuído e métricas do sistema operacional (CPU e RSS) permanecem fora da implementação atual.
 
 ### 3.5 Pacote público de recursos
 
@@ -1476,7 +1478,7 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 | Orçamento do processo | É calculado e dividido entre Storage, Idempotência, Processamento e Runtime | Não é um limite rígido de heap ou RSS; a parcela Runtime não é aplicada por `GOMEMLIMIT` |
 | CPU | Capacidade detectada/configurada e validada | Não altera `GOMAXPROCS` nem configura limite do sistema operacional |
 | Detecção Windows | Consulta CPU e memória disponíveis no host | Não consulta limites de Windows Job Objects |
-| Métricas Prometheus | Instrumentação de requisições, conexões, processamento, Storage e Idempotência | Não há métricas específicas de runtime, heap, GC, goroutines, CPU ou RSS |
+| Métricas Prometheus | Instrumentação operacional e métricas Go de heap, GC e goroutines | Não há métricas de CPU e RSS do processo |
 | Exposição de métricas | Endpoint HTTP `/metrics`, com registry privado por instância | Não possui autenticação ou TLS próprios; utiliza loopback por padrão |
 
 ## 18. Evoluções que envolvem múltiplos componentes
@@ -1486,7 +1488,7 @@ Para reproduzir as verificações na composição atual, deve-se utilizar o pipe
 | Persistência | Storage e recuperação | Preservação de dados após reinicialização |
 | TTL | Schema, modelo interno, Engine e Storage | Expiração de entradas |
 | Tracing distribuído | Server, Handler e instrumentação | Correlacionar operações e acompanhar fluxos de execução distribuídos |
-| Métricas de runtime e processo | Server e instrumentação | Expor heap, GC, goroutines, CPU e RSS |
+| Métricas do processo | Server e instrumentação | Expor CPU e RSS |
 | Centralização de logs | Logging e infraestrutura de observabilidade | Consolidar eventos operacionais em backend externo |
 | Multiplexação | Protocolo, Handler e driver | Operações simultâneas na mesma conexão |
 | Segurança | Server, transporte e autenticação | Proteção da comunicação e do acesso |

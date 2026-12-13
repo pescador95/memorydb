@@ -86,7 +86,7 @@ A implementação atual não oferece:
 - Exportação de traces ou métricas por OTLP.
 - Coleta centralizada de telemetria.
 - Dashboards e alertas operacionais fornecidos pelo próprio MemoryDB.
-- Métricas de runtime Go, heap, RSS, CPU ou consumo real do processo/container.
+- Métricas de RSS, CPU ou consumo total do processo/container.
 
 Os limites de leitura, escrita e quantidade de conexões TCP são implementados. Eles não devem ser confundidos com limites de inatividade, controle de taxa de requisições ou políticas completas de isolamento entre clientes.
 
@@ -985,7 +985,7 @@ Chaves, valores, `RequestID`, `OperationID` e outros identificadores individuais
 
 O collector de Storage e idempotência realiza uma coleta inicial e atualizações periódicas a cada cinco segundos. As métricas de conexões, requisições e processamento são atualizadas pelos eventos dos componentes instrumentados.
 
-As métricas de memória representam contabilização lógica interna dos componentes. Não representam consumo real de heap, RSS, memória do processo ou memória do container. O MemoryDB também não expõe, por meio desse conjunto, métricas de runtime Go, CPU ou consumo físico do processo.
+As métricas de memória `memorydb_*` representam contabilização lógica interna. O mesmo endpoint expõe métricas `go_*` do coletor oficial para memória do runtime Go, goroutines e GC. Nenhum desses conjuntos mede RSS, CPU ou consumo total do processo/container.
 
 A exposição Prometheus não implementa, por si só, autenticação ou TLS no listener de métricas. Sua disponibilização deve considerar as restrições de rede do ambiente de implantação.
 

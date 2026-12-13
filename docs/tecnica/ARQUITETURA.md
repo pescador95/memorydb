@@ -728,7 +728,7 @@ O coletor utiliza as APIs públicas dos componentes para obter quantidade de ent
 
 As métricas de memória do Storage, Idempotência e Processamento representam contabilização lógica dos respectivos componentes. Não representam heap Go, RSS, memória física ou consumo total do container.
 
-A implementação atual não expõe métricas específicas de heap, garbage collector, goroutines, CPU, RSS ou tráfego de rede. Também não implementa tracing distribuído ou exportação OpenTelemetry.
+O coletor oficial Go é registrado no mesmo registry privado e expõe heap, alocações, goroutines e GC durante o scrape. Não há métricas de CPU ou RSS do processo nem de tráfego de rede. Tracing distribuído e exportação OpenTelemetry continuam fora da implementação.
 
 A exposição Prometheus não altera a semântica das operações do protocolo e não introduz multiplexação, persistência ou mecanismos de retry.
 
@@ -788,7 +788,7 @@ Consulte [Dimensionamento e detecção de recursos](./RECURSOS.md) para os prese
 | Logging operacional estruturado | Implementado com `log/slog`, JSON em stdout e classificação de falhas TCP; sem centralização externa |
 | Métricas Prometheus | Implementadas com registry privado, endpoint HTTP `/metrics` e métricas de requisições, conexões, processamento, Storage e Idempotência |
 | Tracing distribuído | Não implementado |
-| Métricas de runtime e processo | Não implementadas; não há coleta de heap, GC, goroutines, CPU ou RSS |
+| Métricas de runtime e processo | O registry privado inclui heap, GC e goroutines via coletor Go; CPU e RSS do processo não são coletados |
 
 ### 10.1 Idempotência e deduplicação
 
@@ -878,7 +878,7 @@ As evoluções abaixo exigem decisões de contrato e mudanças coordenadas entre
 | Persistência | Storage e recuperação | Preservar dados após reinicialização |
 | TTL | Schema, modelo interno, Engine e Storage | Expirar entradas |
 | Tracing distribuído | Server, Handler e instrumentação | Correlacionar operações e acompanhar o fluxo distribuído |
-| Métricas de runtime e processo | Server e instrumentação | Expor heap, GC, goroutines, CPU e RSS |
+| Métricas do processo | Server e instrumentação | Expor CPU e RSS |
 | Centralização de logs | Logging e infraestrutura de observabilidade | Consolidar eventos operacionais em backend externo |
 | Multiplexação | Protocolo, Handler e driver | Permitir várias operações em andamento na mesma conexão |
 | Segurança | Server, transporte e autenticação | Proteger comunicação e acesso |
