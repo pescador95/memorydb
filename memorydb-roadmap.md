@@ -637,7 +637,7 @@ A implementação inicial de idempotência foi concluída. A robustez operaciona
 
 O logging operacional estruturado com `log/slog` foi concluído em 05/12/2026. A instrumentação de métricas com Prometheus foi concluída em 08/12/2026, incluindo métricas de requisições, conexões, processamento, Storage e idempotência.
 
-Permanecem pendentes o tracing distribuído com OpenTelemetry, métricas adicionais do runtime e dos recursos reais do processo, centralização da telemetria, dashboards, alertas e outras melhorias operacionais e de experiência de utilização.
+Permanecem pendentes o tracing distribuído com OpenTelemetry, métricas dos recursos reais do processo, centralização da telemetria, dashboards, alertas e outras melhorias operacionais e de experiência de utilização.
 
 #### 10.1. Robustez operacional
 
@@ -895,7 +895,7 @@ Para permitir scraping a partir de outro contêiner ou ambiente de monitoramento
 
 As métricas de memória do Storage, idempotência e processamento representam contabilização lógica dos componentes. Não representam o heap real do Go, RSS do processo ou consumo total do contêiner.
 
-A implementação também não fornece métricas de CPU, coleta de tráfego de rede, métricas de GC ou goroutines. Esses dados permanecem planejados para uma evolução posterior.
+A implementação não fornece métricas de CPU, RSS ou tráfego de rede. Métricas do runtime Go são expostas separadamente, conforme a seção 10.3.3.
 
 O smoke test `drivers/go/cmd/observability-smoke` executa operações reais pelo driver Go para gerar tráfego funcional. A verificação do endpoint Prometheus é uma etapa independente, realizada por consulta HTTP a `/metrics`, verificando o status HTTP e a exposição das métricas.
 
@@ -916,17 +916,19 @@ A execução completa dos testes e do smoke test foi concluída sem falhas repor
 
 ##### 10.3.3. Tracing e métricas adicionais
 
-**Status: planejados; não implementados.**
+**Status: parcialmente implementados; métricas do runtime Go disponíveis.**
 
 - [ ] Instrumentar traces distribuídos com OpenTelemetry.
 - [ ] Definir spans por requisição, sem criar spans desnecessários por conexão.
 - [ ] Definir propagação de contexto e correlação entre cliente, servidor e operações.
 - [ ] Avaliar exportação OTLP por OpenTelemetry Collector.
-- [ ] Implementar métricas do runtime Go, incluindo heap, GC e goroutines.
+- [x] Implementar métricas do runtime Go, incluindo heap, GC e goroutines.
 - [ ] Implementar métricas de CPU e memória real do processo ou contêiner.
 - [ ] Avaliar métricas de tráfego de rede, incluindo bytes recebidos e enviados.
 - [ ] Avaliar métricas de I/O de disco quando houver persistência.
 - [ ] Definir convenções de atributos, cardinalidade e retenção para métricas e traces.
+
+O coletor oficial `NewGoCollector` usa o registry privado existente e expõe métricas `go_*` no mesmo `/metrics`, sem nova dependência. Heap, alocações, goroutines e GC descrevem o runtime do processo Go, não a contabilização lógica do MemoryDB nem o RSS do processo. A configuração do listener não mudou.
 
 A instrumentação deverá respeitar o desacoplamento arquitetural. A Engine e o Storage não deverão depender diretamente de ferramentas específicas de monitoramento. A implementação de tracing deverá preservar o contrato atual de comunicação, sem exigir alterações no protocolo apenas para introduzir propagação de contexto.
 

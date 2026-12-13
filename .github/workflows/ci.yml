@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      kubernetes:
+        description: Run the Kubernetes integration suite in a disposable Kind cluster
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            **/go.sum
+      - name: Format, vet, test and build
+        shell: bash
+        run: |
+          for stage in format vet unit build; do
+            bash scripts/test/local.sh "$stage"
+          done
+      - name: Race detector
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/test/local.sh race
+      - name: Coverage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/test/local.sh coverage
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: go-coverage
+          path: coverage/
+          if-no-files-found: error
+
+  kubernetes:
+    name: Kubernetes integration
+    if: github.event_name == 'workflow_dispatch' && inputs.kubernetes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KUBE_CONTEXT: kind-memorydb-ci
+      KIND_CLUSTER: memorydb-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Install Kind
+        run: go install sigs.k8s.io/kind@v0.30.0
+      - name: Run integration suite
+        shell: bash
+        env:
+          KUBECONFIG: ${{ runner.temp }}/memorydb-kind.yaml
+        run: |
+          kind_bin="$(go env GOPATH)/bin/kind"
+          export PATH="$(dirname "$kind_bin"):$PATH"
+          kind create cluster --name "$KIND_CLUSTER" --wait 120s
+          bash scripts/test/kubernetes.sh all

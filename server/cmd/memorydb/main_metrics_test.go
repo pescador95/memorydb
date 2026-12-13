@@ -136,6 +136,9 @@ func TestRunWithMetricsServerAndGracefulShutdown(t *testing.T) {
 	if !strings.Contains(string(body), "memorydb_storage_entries") {
 		t.Fatalf("expected storage metric in response, got: %s", string(body))
 	}
+	if !strings.Contains(string(body), "\ngo_goroutines ") {
+		t.Fatal("expected Go runtime metric in response")
+	}
 
 	cancel()
 

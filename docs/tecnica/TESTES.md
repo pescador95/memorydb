@@ -282,6 +282,8 @@ O utilitário não inicia o servidor, não cria um armazenamento independente e 
 
 ## 6. Execução recomendada
 
+O teste do pacote de métricas verifica as famílias Go de memória, goroutines e GC; o teste do executável confirma a exposição de uma métrica Go no listener real, junto com a métrica operacional de Storage.
+
 Para mudanças de código Go:
 
 ```bash

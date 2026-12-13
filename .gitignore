@@ -41,6 +41,25 @@ Thumbs.db
 # Markdown da pasta .github
 .github/**/*.md
 
+# Guias e templates mantidos apenas no checkout local
+/CONTRIBUTING.md
+/MEMORYDB-CODEX-HANDOFF.md
+
+# Configurações, skills e instruções locais de agentes
+.agents/
+.codex/
+.claude/
+.opencode/
+opencode.json
+opencode.jsonc
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+/.github/agents/
+/.github/skills/
+/.github/instructions/
+
 # Secrets e variáveis de ambiente
 .env
 .env.*

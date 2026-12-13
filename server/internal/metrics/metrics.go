@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -140,6 +141,7 @@ func New() *Metrics {
 	}
 
 	registry.MustRegister(
+		collectors.NewGoCollector(),
 		m.requestsReceived,
 		m.requestsCompleted,
 		m.requestDuration,

@@ -1118,7 +1118,7 @@ A implementação atual possui as seguintes limitações:
 - **Sem dashboards ou alertas integrados:** o MemoryDB expõe métricas, mas não instala nem configura automaticamente Prometheus, Grafana ou regras de alerta.
 - **Sem integração de logs com backend:** os logs são enviados a stdout. Coleta, retenção, rotação e encaminhamento são responsabilidades do ambiente de execução.
 - **Sem tracing distribuído:** não há instrumentação OpenTelemetry, exportação OTLP ou integração com Tempo nesta etapa.
-- **Sem métricas de runtime/processo:** as métricas expostas não representam heap, RSS, goroutines ou consumo real do processo.
+- **Runtime não é RSS:** `go_*` inclui heap, goroutines e GC, mas não informa RSS ou CPU do processo. `memorydb_*` continua representando somente a contabilização lógica dos componentes.
 - **Sem driver Java implementado e validado nesta etapa:** a integração Java não faz parte do escopo funcional atual.
 
 Os timeouts de leitura e escrita, os limites de conexões e requisições em processamento e os orçamentos lógicos por componente são mecanismos implementados. Eles reduzem alguns riscos operacionais, mas não substituem controles de taxa por cliente, isolamento por cliente ou limites rígidos de CPU e memória do processo.

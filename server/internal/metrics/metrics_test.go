@@ -24,6 +24,23 @@ func scrapeMetrics(t *testing.T, m *Metrics) string {
 	return response.Body.String()
 }
 
+func TestMetricsExposeGoRuntime(t *testing.T) {
+	body := scrapeMetrics(t, New())
+	for _, family := range []string{
+		"go_goroutines",
+		"go_memstats_alloc_bytes",
+		"go_memstats_heap_alloc_bytes",
+		"go_memstats_heap_sys_bytes",
+		"go_memstats_alloc_bytes_total",
+		"go_gc_duration_seconds_count",
+		"go_gc_duration_seconds_sum",
+	} {
+		if !strings.Contains(body, "\n"+family+" ") {
+			t.Errorf("missing sample for %s", family)
+		}
+	}
+}
+
 func TestMetricsExposeRegisteredMetrics(t *testing.T) {
 	m := New()
 
