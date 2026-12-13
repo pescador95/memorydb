@@ -2,8 +2,9 @@ name: CI
 
 on:
   pull_request:
-  push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       kubernetes:
@@ -14,9 +15,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go:
     name: Go (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch' || !inputs.kubernetes
     strategy:
       fail-fast: false
       matrix:

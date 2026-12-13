@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pescador95/memorydb/server/internal/logging"
@@ -12,12 +14,14 @@ import (
 )
 
 const (
-	envShutdownTimeout = "MEMORYDB_SHUTDOWN_TIMEOUT"
-	envReadTimeout     = "MEMORYDB_READ_TIMEOUT"
-	envWriteTimeout    = "MEMORYDB_WRITE_TIMEOUT"
-	envHealthAddress   = "MEMORYDB_HEALTH_ADDR"
-	envMetricsAddress  = "MEMORYDB_METRICS_ADDR"
-	envLogLevel        = "MEMORYDB_LOG_LEVEL"
+	envShutdownTimeout   = "MEMORYDB_SHUTDOWN_TIMEOUT"
+	envReadTimeout       = "MEMORYDB_READ_TIMEOUT"
+	envWriteTimeout      = "MEMORYDB_WRITE_TIMEOUT"
+	envHealthAddress     = "MEMORYDB_HEALTH_ADDR"
+	envMetricsAddress    = "MEMORYDB_METRICS_ADDR"
+	envLogLevel          = "MEMORYDB_LOG_LEVEL"
+	envTraceStdout       = "MEMORYDB_TRACE_STDOUT"
+	envTraceOTLPEndpoint = "MEMORYDB_TRACE_OTLP_ENDPOINT"
 
 	defaultHealthAddress   = ":8081"
 	defaultMetricsAddress  = "127.0.0.1:9090"
@@ -31,14 +35,16 @@ const (
 // Resources é a fonte única de verdade para os limites de recursos.
 // Os componentes recebem somente as configurações de que necessitam.
 type Config struct {
-	Address         string
-	ShutdownTimeout time.Duration
-	ReadTimeout     time.Duration
-	WriteTimeout    time.Duration
-	HealthAddress   string
-	MetricsAddress  string
-	LogLevel        slog.Level
-	Resources       resources.ResourceConfig
+	Address           string
+	ShutdownTimeout   time.Duration
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	HealthAddress     string
+	MetricsAddress    string
+	LogLevel          slog.Level
+	TraceStdout       bool
+	TraceOTLPEndpoint string
+	Resources         resources.ResourceConfig
 }
 
 // Load carrega as configurações operacionais e detecta os recursos
@@ -86,6 +92,10 @@ func loadWithResourceConfig(
 	if err != nil {
 		return Config{}, fmt.Errorf("load log configuration from %s: %w", envLogLevel, err)
 	}
+	traceStdout, err := strconv.ParseBool(environmentValue(envTraceStdout, "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("load trace configuration from %s: %w", envTraceStdout, err)
+	}
 
 	shutdownTimeout, err := loadDuration(
 		envShutdownTimeout,
@@ -112,14 +122,16 @@ func loadWithResourceConfig(
 	}
 
 	return Config{
-		Address:         address,
-		ShutdownTimeout: shutdownTimeout,
-		ReadTimeout:     readTimeout,
-		WriteTimeout:    writeTimeout,
-		HealthAddress:   healthAddress,
-		MetricsAddress:  metricsAddress,
-		LogLevel:        logLevel,
-		Resources:       resourceConfig,
+		Address:           address,
+		ShutdownTimeout:   shutdownTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		HealthAddress:     healthAddress,
+		MetricsAddress:    metricsAddress,
+		LogLevel:          logLevel,
+		TraceStdout:       traceStdout,
+		TraceOTLPEndpoint: strings.TrimSpace(os.Getenv(envTraceOTLPEndpoint)),
+		Resources:         resourceConfig,
 	}, nil
 }
 

@@ -21,6 +21,7 @@ import (
 	servermetrics "github.com/pescador95/memorydb/server/internal/metrics"
 	"github.com/pescador95/memorydb/server/internal/transport/tcp"
 	memorystorage "github.com/pescador95/memorydb/storage/go"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const defaultMetricsCollectionInterval = 5 * time.Second
@@ -170,6 +171,20 @@ func runWithOutput(
 	messageCodec := protobuf.New()
 	commandEngine := engine.New(storage)
 
+	var tracer trace.Tracer
+	provider, err := newTraceProvider(config)
+	if err != nil {
+		return fmt.Errorf("configure tracing: %w", err)
+	}
+	if provider != nil {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), config.ShutdownTimeout)
+			defer cancel()
+			runErr = errors.Join(runErr, provider.Shutdown(ctx))
+		}()
+		tracer = provider.Tracer("github.com/pescador95/memorydb/server")
+	}
+
 	handler, err := tcp.NewHandlerWithConfig(
 		commandEngine,
 		messageCodec,
@@ -181,6 +196,7 @@ func runWithOutput(
 			MaxFramePayloadSize:    config.Resources.Network.MaxFramePayloadSize,
 			ProcessingMemoryBudget: config.Resources.Processing.MemoryBudget,
 			Observer:               handlerObserver,
+			Tracer:                 tracer,
 		},
 	)
 	if err != nil {

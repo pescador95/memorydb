@@ -83,10 +83,10 @@ A implementação atual não oferece:
 - Limite rígido de memória do processo ou limite de CPU aplicado pelo runtime/sistema operacional.
 - Tracing distribuído.
 - Instrumentação baseada em OpenTelemetry.
-- Exportação de traces ou métricas por OTLP.
+- Exportação de métricas por OTLP.
 - Coleta centralizada de telemetria.
 - Dashboards e alertas operacionais fornecidos pelo próprio MemoryDB.
-- Métricas de RSS, CPU ou consumo total do processo/container.
+- Métricas agregadas de CPU ou memória do contêiner.
 
 Os limites de leitura, escrita e quantidade de conexões TCP são implementados. Eles não devem ser confundidos com limites de inatividade, controle de taxa de requisições ou políticas completas de isolamento entre clientes.
 
@@ -896,7 +896,7 @@ O servidor deve registrar falhas classificadas durante o processamento das conex
 
 O requisito cobre logging operacional. A instrumentação de métricas operacionais e sua exposição em formato Prometheus estão implementadas e são especificadas nos NFR-020 a NFR-022.
 
-O MemoryDB ainda não oferece tracing distribuído, integração com OpenTelemetry, exportação OTLP, coleta centralizada ou dashboards e alertas próprios.
+O MemoryDB gera spans locais OpenTelemetry com exportação opcional por OTLP/HTTP. Ainda não oferece tracing distribuído, coleta centralizada ou dashboards e alertas próprios.
 
 **NFR-018 e NFR-019 — Dimensionamento e contabilização de recursos**
 
@@ -985,11 +985,11 @@ Chaves, valores, `RequestID`, `OperationID` e outros identificadores individuais
 
 O collector de Storage e idempotência realiza uma coleta inicial e atualizações periódicas a cada cinco segundos. As métricas de conexões, requisições e processamento são atualizadas pelos eventos dos componentes instrumentados.
 
-As métricas de memória `memorydb_*` representam contabilização lógica interna. O mesmo endpoint expõe métricas `go_*` do coletor oficial para memória do runtime Go, goroutines e GC. Nenhum desses conjuntos mede RSS, CPU ou consumo total do processo/container.
+As métricas de memória `memorydb_*` representam contabilização lógica interna. O mesmo endpoint expõe métricas `go_*` do coletor oficial para memória do runtime Go, goroutines e GC. O coletor `process_*` expõe RSS e CPU acumulada do servidor nas plataformas suportadas, sem medir o consumo total do contêiner.
 
 A exposição Prometheus não implementa, por si só, autenticação ou TLS no listener de métricas. Sua disponibilização deve considerar as restrições de rede do ambiente de implantação.
 
-A implementação de métricas não equivale à implementação de tracing distribuído. Não há integração com OpenTelemetry, propagação de contexto de trace ou exportação OTLP.
+A implementação de métricas não equivale à implementação de tracing distribuído. A exportação de spans locais por OTLP/HTTP não propaga contexto entre cliente e servidor.
 
 ## 5. Casos de borda e comportamento observado
 
@@ -1138,7 +1138,7 @@ Entretanto, ainda não existe timeout específico de inatividade de uma conexão
 
 O servidor agora recebe o erro retornado por `Handler.Handle`, reconhece a classificação produzida pelo Handler e registra a falha em JSON com os atributos `operation` e `error`. Os níveis são mapeados para `DEBUG`, `WARN` e `ERROR`; erros `DEBUG` de I/O causados pelo shutdown são suprimidos.
 
-A resolução cobre o diagnóstico operacional de falhas por conexão. A instrumentação e a exposição de métricas operacionais foram implementadas posteriormente e estão documentadas nos NFR-020 a NFR-022. Tracing distribuído e exportação de telemetria por OTLP continuam não implementados.
+A resolução cobre o diagnóstico operacional de falhas por conexão. A instrumentação e a exposição de métricas operacionais foram implementadas posteriormente e estão documentadas nos NFR-020 a NFR-022. A exportação OTLP/HTTP está disponível para spans locais; tracing distribuído e exportação OTLP de métricas continuam não implementados.
 
 **Referências:** `server/internal/transport/tcp/handler.go`, `handler_error.go`, `server.go`, `server/internal/logging/logger.go` e `server/cmd/memorydb/main.go`.
 
@@ -1216,7 +1216,7 @@ Ainda não existem:
 
 - Instrumentação de spans distribuídos.
 - Propagação de contexto de trace entre cliente, transporte, Handler e Engine.
-- Exportação de traces por OTLP.
+- Propagação de contexto de trace entre cliente e servidor.
 - Exportação de métricas por OTLP.
 - Integração nativa com um coletor centralizado de telemetria.
 - Dashboards ou alertas fornecidos pelo próprio MemoryDB.

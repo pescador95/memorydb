@@ -101,6 +101,8 @@ O servidor carrega a configuração de recursos durante o startup. O perfil padr
 | `MEMORYDB_READ_TIMEOUT` | `30s` | Timeout de cada operação de leitura TCP |
 | `MEMORYDB_WRITE_TIMEOUT` | `10s` | Timeout de cada operação de escrita TCP |
 | `MEMORYDB_LOG_LEVEL` | `INFO` | Severidade mínima dos logs: `DEBUG`, `INFO`, `WARN` ou `ERROR` |
+| `MEMORYDB_TRACE_STDOUT` | `false` | Use `true` para exportar spans OpenTelemetry em JSON no stdout, sem Collector. |
+| `MEMORYDB_TRACE_OTLP_ENDPOINT` | vazio (desativado) | URL OTLP/HTTP, por exemplo `http://localhost:4318/v1/traces`. Use HTTPS para receptores remotos. Sem caminho, usa `/v1/traces`. Pode ser usado com o stdout. |
 
 Os timeouts de leitura e escrita são aplicados individualmente às operações de I/O. Eles não representam um prazo global para toda a conexão ou execução do comando. O limite de requisições em processamento é compartilhado pelo Handler entre as conexões do servidor, não sendo um limite independente por conexão.
 
@@ -129,7 +131,7 @@ Os eventos incluem configuração de recursos, inicialização dos listeners, so
 
 Os logs não incluem valores de chaves, valores armazenados ou payloads das requisições. O MemoryDB não registra individualmente cada comando.
 
-A saída é local em stdout: a coleta, rotação, retenção e envio a um backend devem ser providenciados pelo ambiente de execução. Não há integração nativa nesta etapa com Loki, Tempo, Grafana, OpenTelemetry Collector ou OTLP.
+Os logs continuam locais em stdout: coleta, rotação, retenção e envio de logs devem ser providenciados pelo ambiente de execução.
 
 #### Métricas Prometheus
 
@@ -178,7 +180,7 @@ As métricas utilizam labels de baixa cardinalidade, limitados a informações o
 
 Não são utilizados como labels valores de chaves, valores armazenados, `RequestID`, `OperationID` ou identificadores de clientes. Isso evita a criação de séries temporais com cardinalidade elevada ou informações de negócio.
 
-As métricas de memória representam contabilização lógica dos componentes. Elas não medem diretamente o heap Go, RSS ou consumo real de memória do processo ou container. Portanto, não devem ser interpretadas como indicadores de memória física ou virtual efetivamente utilizada.
+As métricas de memória `memorydb_*` representam contabilização lógica dos componentes. Para o processo, consulte `process_resident_memory_bytes` (RSS ou working set no Windows) e `process_cpu_seconds_total` (segundos acumulados de CPU). Portanto, não devem ser interpretadas como indicadores de memória física ou virtual efetivamente utilizada.
 
 O endpoint não possui autenticação ou TLS nativos. Por padrão, escuta em `127.0.0.1:9090`, limitando o acesso ao loopback do ambiente em que o servidor está executando. Para disponibilizá-lo externamente, o operador deve configurar explicitamente o endereço e proteger a exposição na infraestrutura.
 
@@ -1117,7 +1119,7 @@ A implementação atual possui as seguintes limitações:
 - **Métricas sem autenticação ou TLS nativos:** o endpoint Prometheus não oferece controles próprios de autenticação ou criptografia. A exposição externa exige proteção na infraestrutura.
 - **Sem dashboards ou alertas integrados:** o MemoryDB expõe métricas, mas não instala nem configura automaticamente Prometheus, Grafana ou regras de alerta.
 - **Sem integração de logs com backend:** os logs são enviados a stdout. Coleta, retenção, rotação e encaminhamento são responsabilidades do ambiente de execução.
-- **Sem tracing distribuído:** não há instrumentação OpenTelemetry, exportação OTLP ou integração com Tempo nesta etapa.
+- **Tracing local opcional:** com `MEMORYDB_TRACE_STDOUT=true`, o servidor emite um span por frame que chega ao processamento, com operação e resultado, sem chaves ou valores. A leitura do frame não faz parte da duração do span. O envio opcional por OTLP/HTTP exporta esses mesmos spans para um receptor configurado pelo operador. Ainda não há propagação de contexto entre cliente e servidor.
 - **Runtime não é RSS:** `go_*` inclui heap, goroutines e GC, mas não informa RSS ou CPU do processo. `memorydb_*` continua representando somente a contabilização lógica dos componentes.
 - **Sem driver Java implementado e validado nesta etapa:** a integração Java não faz parte do escopo funcional atual.
 
