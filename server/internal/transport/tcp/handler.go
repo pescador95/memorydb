@@ -1,6 +1,7 @@
 package tcp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,9 @@ import (
 	"github.com/pescador95/memorydb/server/internal/protocol"
 	sharedconfig "github.com/pescador95/memorydb/shared/config"
 	transporttcp "github.com/pescador95/memorydb/transport/tcp/go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -44,6 +48,7 @@ type Handler struct {
 	processingMemoryUsed int64
 
 	observer HandlerObserver
+	tracer   trace.Tracer
 }
 
 // HandlerConfig representa os limites operacionais e de recursos das operações TCP.
@@ -56,6 +61,7 @@ type HandlerConfig struct {
 	ProcessingMemoryBudget int64
 
 	Observer HandlerObserver
+	Tracer   trace.Tracer
 }
 
 // NewHandler cria um Handler com suas dependências.
@@ -142,6 +148,7 @@ func NewHandlerWithConfig(
 		maxFramePayloadSize:    uint32(maxFramePayloadSize),
 		processingMemoryBudget: config.ProcessingMemoryBudget,
 		observer:               config.Observer,
+		tracer:                 config.Tracer,
 	}, nil
 }
 
@@ -284,6 +291,21 @@ func (h *Handler) processFrame(
 
 	startedAt := time.Now()
 	operation := "UNKNOWN"
+	result := "error"
+
+	if h.tracer != nil {
+		_, span := h.tracer.Start(context.Background(), "memorydb.request", trace.WithSpanKind(trace.SpanKindServer))
+		defer func() {
+			span.SetAttributes(
+				attribute.String("memorydb.operation", operation),
+				attribute.String("memorydb.outcome", result),
+			)
+			if result == "error" {
+				span.SetStatus(codes.Error, "")
+			}
+			span.End()
+		}()
+	}
 
 	if h.observer != nil {
 		defer func() {
@@ -350,12 +372,10 @@ func (h *Handler) processFrame(
 		)
 	}
 
+	if response != nil && response.Success {
+		result = "success"
+	}
 	if h.observer != nil {
-		result := "error"
-		if response != nil && response.Success {
-			result = "success"
-		}
-
 		h.observer.RequestCompleted(operation, result)
 	}
 

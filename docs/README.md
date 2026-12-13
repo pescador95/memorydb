@@ -63,10 +63,10 @@ A implementação atual não possui:
 - Replicação ou compartilhamento de registros de idempotência entre instâncias.
 - Garantia de execução exatamente uma vez.
 - Tracing distribuído.
-- Exportação OTLP.
+- Exportação de métricas por OTLP.
 - Centralização integrada de logs e métricas.
 - Dashboards Grafana ou integração pronta com Loki e Tempo.
-- Métricas do sistema operacional, como RSS e CPU do processo.
+- Métricas agregadas do contêiner ou host.
 - Limite rígido de memória do processo aplicado pelo runtime ou pelo sistema operacional.
 
 O campo `ttl_ms` existe no contrato Protobuf, mas valores positivos são rejeitados como funcionalidade não suportada.
@@ -116,11 +116,11 @@ As métricas de solicitações utilizam rótulos de baixa cardinalidade para ope
 
 O coletor atualiza as métricas de Storage e idempotência imediatamente na inicialização e, depois, em intervalos de cinco segundos.
 
-As métricas `memorydb_*` contabilizam recursos lógicos; as métricas `go_*` descrevem o runtime Go, incluindo heap, goroutines e GC. Nenhum dos dois conjuntos representa RSS ou consumo total do processo, do container ou do host. O MemoryDB não aplica um limite do runtime por `GOMEMLIMIT` ou `debug.SetMemoryLimit`.
+As métricas `memorydb_*` contabilizam recursos lógicos; as métricas `go_*` descrevem o runtime Go, incluindo heap, goroutines e GC. As métricas `process_*` são do processo do servidor: `process_cpu_seconds_total` acumula segundos de CPU e `process_resident_memory_bytes` mede RSS (working set no Windows). Elas não representam o consumo agregado do contêiner ou host. O MemoryDB não aplica um limite do runtime por `GOMEMLIMIT` ou `debug.SetMemoryLimit`.
 
 O endpoint de métricas não possui TLS ou autenticação integrados. Deve ser protegido pela configuração de rede e infraestrutura do ambiente.
 
-Logging e métricas constituem recursos operacionais implementados, mas não uma stack completa de observabilidade. Não há tracing distribuído, exportação OTLP, centralização integrada ou dashboards prontos.
+Além de logs e métricas, o servidor pode exportar spans locais de requisições TCP em JSON no stdout com `MEMORYDB_TRACE_STDOUT=true`. Configure `MEMORYDB_TRACE_OTLP_ENDPOINT` para enviar spans a um receptor OTLP/HTTP. Não há propagação de contexto entre cliente e servidor, centralização integrada ou dashboards prontos.
 
 ### Dimensionamento de recursos
 

@@ -3,6 +3,7 @@ package metrics
 import (
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,19 @@ func TestMetricsExposeGoRuntime(t *testing.T) {
 	} {
 		if !strings.Contains(body, "\n"+family+" ") {
 			t.Errorf("missing sample for %s", family)
+		}
+	}
+}
+
+func TestMetricsExposeProcessCPUAndResidentMemory(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("process metrics are verified on Linux and Windows")
+	}
+
+	body := scrapeMetrics(t, New())
+	for _, metric := range []string{"process_cpu_seconds_total", "process_resident_memory_bytes"} {
+		if !strings.Contains(body, "\n"+metric+" ") {
+			t.Errorf("missing process sample for %s", metric)
 		}
 	}
 }

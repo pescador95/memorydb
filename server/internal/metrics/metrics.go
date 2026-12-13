@@ -142,6 +142,7 @@ func New() *Metrics {
 
 	registry.MustRegister(
 		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requestsReceived,
 		m.requestsCompleted,
 		m.requestDuration,
